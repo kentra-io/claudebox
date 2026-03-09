@@ -7,8 +7,8 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/swarmhq/claudebox/internal/config"
-	"github.com/swarmhq/claudebox/internal/docker"
+	"kentra.io/claudebox/internal/config"
+	"kentra.io/claudebox/internal/docker"
 )
 
 // WorktreeCommand dispatches worktree subcommands.
@@ -22,9 +22,11 @@ func WorktreeCommand(cmd docker.Commander, action, branch string) int {
 		return worktreeMerge(cmd, branch)
 	case "rm", "remove":
 		return worktreeRm(cmd, branch)
+	case "prune":
+		return worktreePrune(cmd)
 	default:
 		if action == "" {
-			fmt.Fprintln(os.Stderr, "Usage: cb worktree <create|ls|merge|rm> [branch]")
+			fmt.Fprintln(os.Stderr, "Usage: cb worktree <create|ls|merge|rm|prune> [branch]")
 		} else {
 			fmt.Fprintf(os.Stderr, "Unknown worktree action: %s\n", action)
 		}
@@ -152,5 +154,101 @@ func worktreeRm(cmd docker.Commander, branch string) int {
 	}
 
 	fmt.Printf("Removed worktree and branch %s.\n", branch)
+	return 0
+}
+
+// worktreePrune removes all worktrees whose branches are merged into HEAD.
+func worktreePrune(cmd docker.Commander) int {
+	// Find git root
+	stdout, _, exitCode, err := cmd.Run("git", "rev-parse", "--show-toplevel")
+	if err != nil || exitCode != 0 {
+		fmt.Fprintln(os.Stderr, "Failed to find git root. Are you in a git repository?")
+		return 1
+	}
+	root := strings.TrimSpace(stdout)
+	worktreesDir := filepath.Join(root, ".worktrees")
+
+	// Get merged branches
+	mergedOut, _, exitCode, err := cmd.Run("git", "branch", "--merged", "HEAD")
+	if err != nil || exitCode != 0 {
+		fmt.Fprintln(os.Stderr, "Failed to list merged branches.")
+		return 1
+	}
+	merged := map[string]bool{}
+	for _, line := range strings.Split(mergedOut, "\n") {
+		name := strings.TrimPrefix(strings.TrimSpace(line), "* ")
+		name = strings.TrimSpace(name)
+		if name != "" {
+			merged[name] = true
+		}
+	}
+
+	// Get worktrees via porcelain output
+	listOut, _, exitCode, err := cmd.Run("git", "worktree", "list", "--porcelain")
+	if err != nil || exitCode != 0 {
+		fmt.Fprintln(os.Stderr, "Failed to list worktrees.")
+		return 1
+	}
+
+	// Parse porcelain: blocks separated by blank lines
+	// Each block has lines like "worktree /path", "HEAD abc", "branch refs/heads/name"
+	type wtEntry struct {
+		path   string
+		branch string
+	}
+	var worktrees []wtEntry
+	var current wtEntry
+	for _, line := range strings.Split(listOut, "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" {
+			if current.path != "" {
+				worktrees = append(worktrees, current)
+			}
+			current = wtEntry{}
+			continue
+		}
+		if strings.HasPrefix(line, "worktree ") {
+			current.path = strings.TrimPrefix(line, "worktree ")
+		} else if strings.HasPrefix(line, "branch ") {
+			ref := strings.TrimPrefix(line, "branch ")
+			current.branch = strings.TrimPrefix(ref, "refs/heads/")
+		}
+	}
+	if current.path != "" {
+		worktrees = append(worktrees, current)
+	}
+
+	pruned := 0
+	for _, wt := range worktrees {
+		// Only consider worktrees under .worktrees/
+		if !strings.HasPrefix(wt.path, worktreesDir+string(filepath.Separator)) {
+			continue
+		}
+		if wt.branch == "" || !merged[wt.branch] {
+			continue
+		}
+
+		fmt.Printf("Pruning merged worktree: %s (branch %s)\n", wt.path, wt.branch)
+
+		_, stderr, exitCode, err := cmd.Run("git", "worktree", "remove", wt.path, "--force")
+		if err != nil || exitCode != 0 {
+			fmt.Fprintf(os.Stderr, "Failed to remove worktree %s: %s\n", wt.path, stderr)
+			continue
+		}
+
+		_, stderr, exitCode, err = cmd.Run("git", "branch", "-d", wt.branch)
+		if err != nil || exitCode != 0 {
+			fmt.Fprintf(os.Stderr, "Failed to delete branch %s: %s\n", wt.branch, stderr)
+			continue
+		}
+
+		pruned++
+	}
+
+	if pruned == 0 {
+		fmt.Println("No merged worktrees to prune.")
+	} else {
+		fmt.Printf("Pruned %d worktree(s).\n", pruned)
+	}
 	return 0
 }
