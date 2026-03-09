@@ -53,6 +53,22 @@ func TestComposePrefix(t *testing.T) {
 	}
 }
 
+func TestResolveGitDir(t *testing.T) {
+	tests := []struct {
+		rawGitDir, baseDir, want string
+	}{
+		{"/repo/.git", "/repo", "/repo/.git"},
+		{".git", "/repo", "/repo/.git"},
+		{"../../.git", "/repo/.worktrees/feat", "/repo/.git"},
+	}
+	for _, tt := range tests {
+		got := resolveGitDir(tt.rawGitDir, tt.baseDir)
+		if got != tt.want {
+			t.Errorf("resolveGitDir(%q, %q) = %q, want %q", tt.rawGitDir, tt.baseDir, got, tt.want)
+		}
+	}
+}
+
 func TestDetectFromPaths(t *testing.T) {
 	tests := []struct {
 		gitRoot, cwd, want string

@@ -12,6 +12,7 @@ type ContainerOpts struct {
 	Name          string
 	ImageName     string
 	ProjectPath   string
+	GitDir        string
 	Worktree      string
 	ComposePrefix string
 	NetworkName   string
@@ -36,6 +37,15 @@ func CreateContainer(cmd Commander, opts ContainerOpts) error {
 		"--cpus", fmt.Sprintf("%d", opts.Config.Resources.CPUs),
 		"--memory", opts.Config.Resources.Memory,
 		"-v", fmt.Sprintf("%s:%s", opts.ProjectPath, opts.ProjectPath),
+	}
+
+	// Mount the shared .git directory if it lives outside the project path
+	// (e.g., when running from a git worktree).
+	if opts.GitDir != "" && !strings.HasPrefix(opts.GitDir, opts.ProjectPath+"/") {
+		args = append(args, "-v", fmt.Sprintf("%s:%s", opts.GitDir, opts.GitDir))
+	}
+
+	args = append(args,
 		"-w", opts.ProjectPath,
 		"-e", "DOCKER_HOST=tcp://claudebox-socket-proxy:2375",
 		"-e", "COMPOSE_PROJECT_NAME=" + opts.ComposePrefix,

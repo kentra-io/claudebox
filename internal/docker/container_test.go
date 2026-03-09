@@ -72,6 +72,98 @@ func TestCreateContainerArgs(t *testing.T) {
 	}
 }
 
+func TestCreateContainerGitDirMount(t *testing.T) {
+	mock := &MockCommander{
+		Results: []MockResult{
+			{ExitCode: 0}, // docker create
+			{ExitCode: 0}, // docker start
+		},
+	}
+
+	opts := ContainerOpts{
+		Name:          "claudebox-abc123",
+		ImageName:     "claudebox-agent:latest",
+		ProjectPath:   "/repo/.worktrees/golang",
+		GitDir:        "/repo/.git",
+		Worktree:      "golang",
+		ComposePrefix: "claudebox-abc123",
+		NetworkName:   "claudebox-net",
+		Config:        config.Defaults(),
+	}
+
+	if err := CreateContainer(mock, opts); err != nil {
+		t.Fatal(err)
+	}
+
+	args := strings.Join(mock.Calls[0].Args, " ")
+	if !strings.Contains(args, "-v /repo/.worktrees/golang:/repo/.worktrees/golang") {
+		t.Errorf("missing project mount in: %s", args)
+	}
+	if !strings.Contains(args, "-v /repo/.git:/repo/.git") {
+		t.Errorf("missing git dir mount in: %s", args)
+	}
+}
+
+func TestCreateContainerGitDirInsideProject(t *testing.T) {
+	mock := &MockCommander{
+		Results: []MockResult{
+			{ExitCode: 0}, // docker create
+			{ExitCode: 0}, // docker start
+		},
+	}
+
+	opts := ContainerOpts{
+		Name:          "claudebox-abc123",
+		ImageName:     "claudebox-agent:latest",
+		ProjectPath:   "/repo",
+		GitDir:        "/repo/.git",
+		Worktree:      "main",
+		ComposePrefix: "claudebox-abc123",
+		NetworkName:   "claudebox-net",
+		Config:        config.Defaults(),
+	}
+
+	if err := CreateContainer(mock, opts); err != nil {
+		t.Fatal(err)
+	}
+
+	args := strings.Join(mock.Calls[0].Args, " ")
+	// Should only have one -v mount (project path covers .git)
+	count := strings.Count(args, " -v ")
+	if count != 1 {
+		t.Errorf("expected 1 -v mount, got %d in: %s", count, args)
+	}
+}
+
+func TestCreateContainerNoGitDir(t *testing.T) {
+	mock := &MockCommander{
+		Results: []MockResult{
+			{ExitCode: 0}, // docker create
+			{ExitCode: 0}, // docker start
+		},
+	}
+
+	opts := ContainerOpts{
+		Name:          "claudebox-abc123",
+		ImageName:     "claudebox-agent:latest",
+		ProjectPath:   "/projects/foo",
+		Worktree:      "main",
+		ComposePrefix: "claudebox-abc123",
+		NetworkName:   "claudebox-net",
+		Config:        config.Defaults(),
+	}
+
+	if err := CreateContainer(mock, opts); err != nil {
+		t.Fatal(err)
+	}
+
+	args := strings.Join(mock.Calls[0].Args, " ")
+	count := strings.Count(args, " -v ")
+	if count != 1 {
+		t.Errorf("expected 1 -v mount, got %d in: %s", count, args)
+	}
+}
+
 func TestIsRunningTrue(t *testing.T) {
 	mock := &MockCommander{
 		Results: []MockResult{{Stdout: "true\n", ExitCode: 0}},

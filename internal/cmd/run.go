@@ -20,6 +20,7 @@ func RunCommand(cmd docker.Commander, cfg config.Config) int {
 	}
 
 	worktree := naming.DetectWorktree()
+	gitDir := naming.GitCommonDir()
 	name := naming.ContainerName(projectPath, worktree)
 	prefix := naming.ComposePrefix(projectPath, worktree)
 
@@ -57,6 +58,7 @@ func RunCommand(cmd docker.Commander, cfg config.Config) int {
 			Name:          name,
 			ImageName:     cfg.Image,
 			ProjectPath:   projectPath,
+			GitDir:        gitDir,
 			Worktree:      worktree,
 			ComposePrefix: prefix,
 			NetworkName:   networkName,
