@@ -18,6 +18,7 @@ func TestRunCommandCallOrder(t *testing.T) {
 			{ExitCode: 0},                    // docker create
 			{ExitCode: 0},                    // docker start
 			{ExitCode: 0},                    // copyClaudeDir (tar | docker exec)
+			{ExitCode: 0},                    // idle notification hook (docker exec sh -c)
 			{Stdout: `{"claudeAiOauth":{"accessToken":"tok"}}`, ExitCode: 0}, // security
 			{ExitCode: 0}, // docker exec credentials
 			{ExitCode: 0}, // docker exec .claude.json

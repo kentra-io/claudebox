@@ -29,10 +29,13 @@ type NetworkConfig struct {
 }
 
 type ClaudeConfig struct {
-	Model        string `yaml:"model"`
-	MaxTurns     int    `yaml:"max_turns"`
-	SystemPrompt string `yaml:"system_prompt"`
+	Model            string `yaml:"model"`
+	MaxTurns         int    `yaml:"max_turns"`
+	SystemPrompt     string `yaml:"system_prompt"`
+	IdleNotification *bool  `yaml:"idle_notification"`
 }
+
+func boolPtr(b bool) *bool { return &b }
 
 // Defaults returns the default configuration.
 func Defaults() Config {
@@ -48,9 +51,10 @@ func Defaults() Config {
 		},
 		Env: map[string]string{},
 		Claude: ClaudeConfig{
-			Model:        "sonnet",
-			MaxTurns:     50,
-			SystemPrompt: "",
+			Model:            "sonnet",
+			MaxTurns:         50,
+			SystemPrompt:     "",
+			IdleNotification: boolPtr(true),
 		},
 	}
 }
@@ -125,6 +129,9 @@ func LoadFrom(r io.Reader) (Config, error) {
 	}
 	if overlay.Claude.SystemPrompt != "" {
 		cfg.Claude.SystemPrompt = overlay.Claude.SystemPrompt
+	}
+	if overlay.Claude.IdleNotification != nil {
+		cfg.Claude.IdleNotification = overlay.Claude.IdleNotification
 	}
 
 	return cfg, nil

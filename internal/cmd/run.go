@@ -70,6 +70,11 @@ func RunCommand(cmd docker.Commander, cfg config.Config) int {
 		if err := docker.CopyClaudeDir(cmd, name); err != nil {
 			fmt.Fprintf(os.Stderr, "warning: %v\n", err)
 		}
+		if cfg.Claude.IdleNotification == nil || *cfg.Claude.IdleNotification {
+			if err := docker.InjectIdleNotificationHook(cmd, name); err != nil {
+				fmt.Fprintf(os.Stderr, "warning: idle notification hook: %v\n", err)
+			}
+		}
 		if err := docker.ProvisionKeychainCredentials(cmd, name); err != nil {
 			fmt.Fprintf(os.Stderr, "%v\n", err)
 			return 1
