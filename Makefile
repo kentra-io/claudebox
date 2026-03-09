@@ -4,7 +4,7 @@ help: ## Show available commands
 	@grep -E '^[a-zA-Z_-]+:.*?## .*$$' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "  %-18s %s\n", $$1, $$2}'
 
 build: ## Build the cb binary
-	go build -o cb .
+	go build -buildvcs=false -o cb .
 
 test: ## Run unit tests
 	GOTMPDIR=$(CURDIR)/.tmp go test ./...

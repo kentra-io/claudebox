@@ -5,7 +5,7 @@ import (
 	"os"
 	"path/filepath"
 
-	"github.com/swarmhq/claudebox/internal/docker"
+	"kentra.io/claudebox/internal/docker"
 )
 
 // BuildCommand builds the proxy and agent Docker images.

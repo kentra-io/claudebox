@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/swarmhq/claudebox/internal/config"
+	"kentra.io/claudebox/internal/config"
 )
 
 // ContainerOpts holds all parameters for creating a container.

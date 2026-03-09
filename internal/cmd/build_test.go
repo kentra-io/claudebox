@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/swarmhq/claudebox/internal/docker"
+	"kentra.io/claudebox/internal/docker"
 )
 
 func TestBuildCommandPaths(t *testing.T) {

@@ -5,9 +5,9 @@ import (
 	"os"
 	"path/filepath"
 
-	"github.com/swarmhq/claudebox/internal/cmd"
-	"github.com/swarmhq/claudebox/internal/config"
-	"github.com/swarmhq/claudebox/internal/docker"
+	"kentra.io/claudebox/internal/cmd"
+	"kentra.io/claudebox/internal/config"
+	"kentra.io/claudebox/internal/docker"
 )
 
 const helpText = `claudebox — run Claude Code in sandboxed Docker containers
@@ -23,6 +23,8 @@ Usage:
   cb worktree ls               List all git worktrees
   cb worktree merge <branch>   Merge worktree branch into current branch
   cb worktree rm <branch>      Remove a worktree and delete its branch
+  cb worktree prune            Remove all merged worktrees
+  cb completion [bash|zsh|fish]  Print shell completion script
 
 Options:
   --help, -h          Show this help message
@@ -88,6 +90,13 @@ func run(args []string) int {
 			branch = args[2]
 		}
 		return cmd.WorktreeCommand(realCmd(), action, branch)
+
+	case "completion":
+		shell := ""
+		if len(args) > 1 {
+			shell = args[1]
+		}
+		return cmd.CompletionCommand(shell)
 
 	default:
 		fmt.Fprintf(os.Stderr, "Unknown command: %s\nRun 'cb --help' for usage.\n", args[0])

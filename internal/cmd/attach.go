@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"os"
 
-	"github.com/swarmhq/claudebox/internal/docker"
+	"kentra.io/claudebox/internal/docker"
 )
 
 // AttachCommand resumes a Claude session in the container.

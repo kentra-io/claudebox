@@ -7,8 +7,8 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/swarmhq/claudebox/internal/config"
-	"github.com/swarmhq/claudebox/internal/docker"
+	"kentra.io/claudebox/internal/config"
+	"kentra.io/claudebox/internal/docker"
 )
 
 // WorktreeCommand dispatches worktree subcommands.

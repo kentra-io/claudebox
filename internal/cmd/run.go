@@ -4,9 +4,9 @@ import (
 	"fmt"
 	"os"
 
-	"github.com/swarmhq/claudebox/internal/config"
-	"github.com/swarmhq/claudebox/internal/docker"
-	"github.com/swarmhq/claudebox/internal/naming"
+	"kentra.io/claudebox/internal/config"
+	"kentra.io/claudebox/internal/docker"
+	"kentra.io/claudebox/internal/naming"
 )
 
 const networkName = "claudebox-net"
