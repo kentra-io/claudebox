@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 
 	"kentra.io/claudebox/internal/docker"
+	"kentra.io/claudebox/internal/naming"
 )
 
 // BuildCommand builds the proxy and agent Docker images.
@@ -16,6 +17,18 @@ func BuildCommand(cmd docker.Commander, claudeboxRoot string) int {
 		return 1
 	}
 	if err := buildImageIfExists(cmd, claudeboxRoot, "container", "claudebox-agent:latest"); err != nil {
+		fmt.Fprintf(os.Stderr, "%v\n", err)
+		return 1
+	}
+	fmt.Println("Build complete.")
+	return 0
+}
+
+// BuildProjectImageCommand builds a project-specific Docker image from .claudebox/Dockerfile.
+func BuildProjectImageCommand(cmd docker.Commander, projectRoot string) int {
+	imageName := naming.ProjectImageName(projectRoot)
+	dockerfile := filepath.Join(projectRoot, ".claudebox", "Dockerfile")
+	if err := docker.BuildImage(cmd, projectRoot, dockerfile, imageName); err != nil {
 		fmt.Fprintf(os.Stderr, "%v\n", err)
 		return 1
 	}

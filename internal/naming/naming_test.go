@@ -3,6 +3,7 @@ package naming
 import (
 	"crypto/sha256"
 	"fmt"
+	"strings"
 	"testing"
 )
 
@@ -66,6 +67,36 @@ func TestResolveGitDir(t *testing.T) {
 		if got != tt.want {
 			t.Errorf("resolveGitDir(%q, %q) = %q, want %q", tt.rawGitDir, tt.baseDir, got, tt.want)
 		}
+	}
+}
+
+func TestProjectImageName(t *testing.T) {
+	name := ProjectImageName("/projects/foo")
+	if !strings.HasPrefix(name, "claudebox-project-") {
+		t.Fatalf("expected prefix 'claudebox-project-', got %q", name)
+	}
+	if !strings.HasSuffix(name, ":latest") {
+		t.Fatalf("expected suffix ':latest', got %q", name)
+	}
+	// "claudebox-project-" (18) + hash (12) + ":latest" (7) = 37
+	if len(name) != 37 {
+		t.Fatalf("expected length 37, got %d: %q", len(name), name)
+	}
+}
+
+func TestProjectImageNameDeterministic(t *testing.T) {
+	a := ProjectImageName("/projects/foo")
+	b := ProjectImageName("/projects/foo")
+	if a != b {
+		t.Fatalf("ProjectImageName should be deterministic: %q != %q", a, b)
+	}
+}
+
+func TestProjectImageNameDifferentPaths(t *testing.T) {
+	a := ProjectImageName("/projects/foo")
+	b := ProjectImageName("/projects/bar")
+	if a == b {
+		t.Fatal("different paths should produce different names")
 	}
 }
 

@@ -11,11 +11,11 @@ import (
 
 // Config holds the full claudebox configuration.
 type Config struct {
-	Image        string            `yaml:"image"`
-	Resources    ResourcesConfig   `yaml:"resources"`
-	Network      NetworkConfig     `yaml:"network"`
-	Env          map[string]string `yaml:"env"`
-	Claude       ClaudeConfig      `yaml:"claude"`
+	Image        string             `yaml:"image"`
+	Resources    ResourcesConfig    `yaml:"resources"`
+	Network      NetworkConfig      `yaml:"network"`
+	Env          map[string]string  `yaml:"env"`
+	Claude       ClaudeConfig       `yaml:"claude"`
 	Provisioning ProvisioningConfig `yaml:"provisioning"`
 }
 
@@ -161,15 +161,36 @@ func LoadFrom(r io.Reader) (Config, error) {
 	return cfg, nil
 }
 
-// findConfigFile walks upward from dir looking for claudebox.yaml.
+// findConfigFile walks upward from dir looking for config files.
+// At each level it checks .claudebox/config.yaml before claudebox.yaml.
 func findConfigFile(dir string) string {
+	return findConfigFileBounded(dir, "")
+}
+
+// findConfigFileBounded walks upward from dir looking for config files.
+// If ceiling is non-empty, the walk stops before going above ceiling.
+func findConfigFileBounded(dir, ceiling string) string {
 	dir, err := filepath.Abs(dir)
 	if err != nil {
 		return ""
 	}
 
+	absCeiling := ""
+	if ceiling != "" {
+		absCeiling, err = filepath.Abs(ceiling)
+		if err != nil {
+			return ""
+		}
+	}
+
 	for {
-		candidate := filepath.Join(dir, "claudebox.yaml")
+		// Check .claudebox/config.yaml first
+		candidate := filepath.Join(dir, ".claudebox", "config.yaml")
+		if _, err := os.Stat(candidate); err == nil {
+			return candidate
+		}
+		// Fall back to claudebox.yaml
+		candidate = filepath.Join(dir, "claudebox.yaml")
 		if _, err := os.Stat(candidate); err == nil {
 			return candidate
 		}
@@ -177,6 +198,55 @@ func findConfigFile(dir string) string {
 		if parent == dir {
 			return ""
 		}
+		if absCeiling != "" && dir == absCeiling {
+			return ""
+		}
 		dir = parent
+	}
+}
+
+// FindClaudeboxDir walks upward from dir looking for a .claudebox/ directory.
+// Returns the parent directory containing .claudebox/ and true if found.
+// If dir is empty, uses the current working directory.
+func FindClaudeboxDir(dir string) (string, bool) {
+	if dir == "" {
+		var err error
+		dir, err = os.Getwd()
+		if err != nil {
+			return "", false
+		}
+	}
+	return findClaudeboxDirBounded(dir, "")
+}
+
+// findClaudeboxDirBounded walks upward from dir looking for a .claudebox/ directory.
+// If ceiling is non-empty, the walk stops before going above ceiling.
+func findClaudeboxDirBounded(dir, ceiling string) (string, bool) {
+	absDir, err := filepath.Abs(dir)
+	if err != nil {
+		return "", false
+	}
+
+	absCeiling := ""
+	if ceiling != "" {
+		absCeiling, err = filepath.Abs(ceiling)
+		if err != nil {
+			return "", false
+		}
+	}
+
+	for {
+		candidate := filepath.Join(absDir, ".claudebox")
+		if info, err := os.Stat(candidate); err == nil && info.IsDir() {
+			return absDir, true
+		}
+		parent := filepath.Dir(absDir)
+		if parent == absDir {
+			return "", false
+		}
+		if absCeiling != "" && absDir == absCeiling {
+			return "", false
+		}
+		absDir = parent
 	}
 }

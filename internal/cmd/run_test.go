@@ -8,6 +8,7 @@ import (
 
 	"kentra.io/claudebox/internal/config"
 	"kentra.io/claudebox/internal/docker"
+	"kentra.io/claudebox/internal/naming"
 )
 
 func init() {
@@ -103,6 +104,62 @@ func TestRunCommandReusesRunningContainer(t *testing.T) {
 		if strings.Contains(args, "create --name") {
 			t.Fatal("should not create container when already running")
 		}
+	}
+}
+
+func TestRunCommandUsesProjectImage(t *testing.T) {
+	// Create a project dir with .claudebox/Dockerfile
+	tmp := t.TempDir()
+	claudeboxDir := filepath.Join(tmp, ".claudebox")
+	os.MkdirAll(claudeboxDir, 0o755)
+	os.WriteFile(filepath.Join(claudeboxDir, "Dockerfile"), []byte("FROM claudebox-agent:latest"), 0o644)
+
+	origDir, _ := os.Getwd()
+	defer os.Chdir(origDir)
+	os.Chdir(tmp)
+
+	mock := &docker.MockCommander{
+		Results: []docker.MockResult{
+			{ExitCode: 0},                   // concurrent: ensureImage / ensureNetwork / isRunning
+			{ExitCode: 0},                   // concurrent: ensureImage / ensureNetwork / isRunning
+			{ExitCode: 0},                   // concurrent: ensureImage / ensureNetwork / isRunning
+			{Stdout: "true\n", ExitCode: 0}, // ensureProxy → running
+			{ExitCode: 0},                   // docker create
+			{ExitCode: 0},                   // docker start
+			{ExitCode: 0},                   // copyClaudeDir (tar | docker exec)
+			{ExitCode: 0},                   // copyClaudeDir (sed settings.json rewrite)
+			{Stdout: `{"claudeAiOauth":{"accessToken":"tok"}}`, ExitCode: 0}, // security
+			{ExitCode: 0}, // docker exec credentials
+			{ExitCode: 0}, // docker exec .claude.json
+			{ExitCode: 0}, // idle notification hook
+			{ExitCode: 0}, // docker exec -it claude
+		},
+	}
+
+	cfg := config.Defaults()
+	exitCode := RunCommand(mock, cfg)
+	if exitCode != 0 {
+		t.Fatalf("expected exit 0, got %d", exitCode)
+	}
+
+	// Find the docker create call and verify it uses the project image.
+	// os.Getwd() resolves symlinks (e.g. /var → /private/var on macOS),
+	// so the resolved path must be used for the expected image name.
+	resolvedTmp, _ := filepath.EvalSymlinks(tmp)
+	expectedImage := naming.ProjectImageName(resolvedTmp)
+	found := false
+	for _, call := range mock.Calls {
+		args := strings.Join(call.Args, " ")
+		if strings.Contains(args, "create --name") {
+			if !strings.Contains(args, expectedImage) {
+				t.Fatalf("docker create should use project image %q, got: %s", expectedImage, args)
+			}
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Fatal("docker create call not found")
 	}
 }
 

@@ -49,11 +49,10 @@ const bashCompletion = `_cb() {
 }
 
 complete -F _cb cb
+complete -F _cb claudebox
 `
 
-const zshCompletion = `#compdef cb
-
-_cb() {
+const zshCompletion = `_cb() {
     local state
 
     _arguments \
@@ -97,6 +96,13 @@ _cb() {
                 esac
             fi
             ;;
+        destroy|rm)
+            if [[ $#words -eq 3 ]]; then
+                local containers
+                containers=(${(f)"$(cb list 2>/dev/null | awk 'NR>1 {print $1}')"})
+                _values 'container' $containers
+            fi
+            ;;
         completion)
             _values 'shell' bash zsh fish
             ;;
@@ -105,7 +111,8 @@ _cb() {
     esac
 }
 
-_cb "$@"
+compdef _cb cb
+compdef _cb claudebox
 `
 
 const fishCompletion = `# cb fish completion
@@ -140,8 +147,17 @@ function __cb_wt_branches
 end
 complete -c cb -f -n "__fish_seen_subcommand_from worktree wt; and __fish_seen_subcommand_from merge rm remove" -a "(__cb_wt_branches)"
 
+# container name completion for destroy/rm
+function __cb_containers
+    cb list 2>/dev/null | awk 'NR>1 {print $1}'
+end
+complete -c cb -f -n "__fish_seen_subcommand_from destroy rm; and not __fish_seen_subcommand_from $wt_cmds" -a "(__cb_containers)"
+
 # completion shell names
 complete -c cb -f -n "__fish_seen_subcommand_from completion" -a "bash zsh fish"
+
+# Also register for the claudebox command name
+complete -c claudebox -w cb
 `
 
 // CompletionCommand prints a shell completion script to stdout.

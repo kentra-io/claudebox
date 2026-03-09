@@ -3,6 +3,7 @@ package cmd
 import (
 	"fmt"
 	"os"
+	"path/filepath"
 
 	"kentra.io/claudebox/internal/config"
 	"kentra.io/claudebox/internal/docker"
@@ -13,6 +14,15 @@ const networkName = "claudebox-net"
 
 // RunCommand orchestrates container creation and starts a Claude session.
 func RunCommand(cmd docker.Commander, cfg config.Config) int {
+	// Auto-select project image if .claudebox/Dockerfile exists and image wasn't overridden.
+	if cfg.Image == config.Defaults().Image {
+		if projectRoot, found := config.FindClaudeboxDir(""); found {
+			if _, err := os.Stat(filepath.Join(projectRoot, ".claudebox", "Dockerfile")); err == nil {
+				cfg.Image = naming.ProjectImageName(projectRoot)
+			}
+		}
+	}
+
 	projectPath, err := os.Getwd()
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "cannot determine working directory: %v\n", err)
