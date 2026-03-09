@@ -3,7 +3,7 @@ package cmd
 import (
 	"testing"
 
-	"github.com/swarmhq/claudebox/internal/docker"
+	"kentra.io/claudebox/internal/docker"
 )
 
 func TestBranchInMergedOutput(t *testing.T) {

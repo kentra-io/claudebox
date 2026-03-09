@@ -6,8 +6,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/swarmhq/claudebox/internal/config"
-	"github.com/swarmhq/claudebox/internal/docker"
+	"kentra.io/claudebox/internal/config"
+	"kentra.io/claudebox/internal/docker"
 )
 
 func init() {

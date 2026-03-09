@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"os"
 
-	"github.com/swarmhq/claudebox/internal/docker"
+	"kentra.io/claudebox/internal/docker"
 )
 
 // ShellCommand opens an interactive bash shell in the container.

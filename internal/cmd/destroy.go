@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"os"
 
-	"github.com/swarmhq/claudebox/internal/docker"
+	"kentra.io/claudebox/internal/docker"
 )
 
 // DestroyCommand removes a claudebox container.

@@ -1,30 +1,29 @@
-.PHONY: build test test-e2e test-e2e-short clean install
+.PHONY: build test test-e2e test-e2e-short clean install help
 
-# Build the cb binary
-build:
-	go build -o cb .
+help: ## Show available commands
+	@grep -E '^[a-zA-Z_-]+:.*?## .*$$' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "  %-18s %s\n", $$1, $$2}'
 
-# Run unit tests
-test:
-	go test ./...
+build: ## Build the cb binary
+	go build -buildvcs=false -o cb .
 
-# Run E2E tests (requires Docker + Claude auth)
-test-e2e:
+test: ## Run unit tests
+	GOTMPDIR=$(CURDIR)/.tmp go test ./...
+
+test-e2e: ## Run E2E tests (requires Docker + Claude auth)
 	cd test/e2e && go test -v -count=1
 
-# Run E2E tests without Claude API calls
-test-e2e-short:
+test-e2e-short: ## Run E2E tests without Claude API calls (requires Docker)
 	cd test/e2e && go test -v -short -count=1
 
-# Build Docker images via the CLI
-images: build
+images: build ## Build Docker images via the CLI
 	./cb build
 
-# Install to GOPATH/bin
-install:
+install: ## Install to GOPATH/bin
 	go install .
 
-# Clean build artifacts
-clean:
+clean: ## Remove build artifacts
 	rm -f cb
 	rm -f /tmp/cb-e2e-test
+	rm -rf .tmp
+
+.DEFAULT_GOAL := help

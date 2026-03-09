@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"os"
 
-	"github.com/swarmhq/claudebox/internal/naming"
+	"kentra.io/claudebox/internal/naming"
 )
 
 // currentContainerName returns the container name for the current working directory

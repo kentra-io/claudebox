@@ -1,4 +1,4 @@
-module github.com/swarmhq/claudebox
+module kentra.io/claudebox
 
 go 1.26.0
 

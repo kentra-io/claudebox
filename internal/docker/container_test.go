@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/swarmhq/claudebox/internal/config"
+	"kentra.io/claudebox/internal/config"
 )
 
 func TestCreateContainerArgs(t *testing.T) {
