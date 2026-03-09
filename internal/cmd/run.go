@@ -82,7 +82,8 @@ func RunCommand(cmd docker.Commander, cfg config.Config) int {
 	}
 
 	// 3. Start claude session
-	claudeArgs := []string{"exec", "-it", name, "claude", "--dangerously-skip-permissions"}
+	claudeArgs := append([]string{"exec", "-it"}, termEnvArgs()...)
+	claudeArgs = append(claudeArgs, name, "claude", "--dangerously-skip-permissions")
 	if cfg.Claude.Model != "" {
 		claudeArgs = append(claudeArgs, "--model", cfg.Claude.Model)
 	}

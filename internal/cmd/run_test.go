@@ -1,12 +1,27 @@
 package cmd
 
 import (
+	"os"
 	"strings"
 	"testing"
 
 	"github.com/swarmhq/claudebox/internal/config"
 	"github.com/swarmhq/claudebox/internal/docker"
 )
+
+func init() {
+	// Ensure terminal env vars are set so termEnvArgs() produces predictable output.
+	// t.Setenv can't be used here since the goroutines in RunCommand race with test cleanup.
+	// These are harmless process-wide values that don't affect other tests.
+	for k, v := range map[string]string{
+		"TERM":         "xterm-256color",
+		"TERM_PROGRAM": "iTerm2.app",
+	} {
+		if os.Getenv(k) == "" {
+			os.Setenv(k, v)
+		}
+	}
+}
 
 func TestRunCommandCallOrder(t *testing.T) {
 	mock := &docker.MockCommander{
@@ -43,6 +58,13 @@ func TestRunCommandCallOrder(t *testing.T) {
 	}
 	if !strings.Contains(args, "--max-turns 50") {
 		t.Fatalf("should pass max-turns: %s", args)
+	}
+	// Verify terminal env vars are forwarded for Kitty keyboard protocol support
+	if !strings.Contains(args, "-e TERM=") {
+		t.Fatalf("should forward TERM env var: %s", args)
+	}
+	if !strings.Contains(args, "-e TERM_PROGRAM=") {
+		t.Fatalf("should forward TERM_PROGRAM env var: %s", args)
 	}
 }
 

@@ -20,5 +20,7 @@ func AttachCommand(cmd docker.Commander) int {
 		return 1
 	}
 
-	return cmd.RunInteractive("docker", "exec", "-it", name, "claude", "--resume")
+	args := append([]string{"exec", "-it"}, termEnvArgs()...)
+	args = append(args, name, "claude", "--resume")
+	return cmd.RunInteractive("docker", args...)
 }
