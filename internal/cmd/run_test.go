@@ -1,6 +1,8 @@
 package cmd
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -68,5 +70,70 @@ func TestRunCommandReusesRunningContainer(t *testing.T) {
 		if strings.Contains(args, "create --name") {
 			t.Fatal("should not create container when already running")
 		}
+	}
+}
+
+func TestBuildContextBundleLegacy(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("HOME", dir) // no ~/.claude → ClaudeDirProvisioner is a noop
+
+	credJSON := `{"claudeAiOauth":{"accessToken":"tok"}}`
+	mock := &docker.MockCommander{
+		Results: []docker.MockResult{
+			{Stdout: credJSON, ExitCode: 0}, // security find-generic-password
+			{ExitCode: 0},                   // docker exec (credentials.json)
+			{ExitCode: 0},                   // docker exec (.claude.json)
+		},
+	}
+
+	cfg := config.Defaults()
+	bundle := buildContextBundle(mock, cfg, "/proj")
+	if err := bundle.Provision("c"); err != nil {
+		t.Fatal(err)
+	}
+	if len(mock.Calls) != 3 {
+		t.Fatalf("expected 3 calls, got %d", len(mock.Calls))
+	}
+	if mock.Calls[0].Name != "security" {
+		t.Fatalf("first call should be security, got %q", mock.Calls[0].Name)
+	}
+}
+
+func TestBuildContextBundleNonLegacy(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("HOME", dir)
+
+	claudeJSON := []byte(`{"mcpServers": {"/proj": {"cmd": "npx"}}}`)
+	if err := os.WriteFile(filepath.Join(dir, ".claude.json"), claudeJSON, 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	credJSON := `{"claudeAiOauth":{"accessToken":"tok"}}`
+	mock := &docker.MockCommander{
+		Results: []docker.MockResult{
+			{Stdout: credJSON, ExitCode: 0}, // security find-generic-password
+			{ExitCode: 0},                   // docker exec (credentials.json)
+			{ExitCode: 0},                   // docker exec (.claude.json onboarding)
+			{ExitCode: 0},                   // docker exec write ~/.claude.json (MCP)
+		},
+	}
+
+	falseVal := false
+	cfg := config.Defaults()
+	cfg.Provisioning.LegacyClaudeDir = &falseVal
+	cfg.Provisioning.Elements = []string{"mcp_servers"}
+
+	bundle := buildContextBundle(mock, cfg, "/proj")
+	if err := bundle.Provision("c"); err != nil {
+		t.Fatal(err)
+	}
+	if len(mock.Calls) != 4 {
+		t.Fatalf("expected 4 calls, got %d", len(mock.Calls))
+	}
+	if mock.Calls[0].Name != "security" {
+		t.Fatalf("first call should be security, got %q", mock.Calls[0].Name)
+	}
+	if !strings.Contains(mock.Calls[3].Input, "mcpServers") {
+		t.Fatalf("last call input should contain mcpServers: %s", mock.Calls[3].Input)
 	}
 }

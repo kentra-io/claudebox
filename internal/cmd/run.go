@@ -67,10 +67,8 @@ func RunCommand(cmd docker.Commander, cfg config.Config) int {
 			return 1
 		}
 
-		if err := docker.CopyClaudeDir(cmd, name); err != nil {
-			fmt.Fprintf(os.Stderr, "warning: %v\n", err)
-		}
-		if err := docker.ProvisionKeychainCredentials(cmd, name); err != nil {
+		bundle := buildContextBundle(cmd, cfg, projectPath)
+		if err := bundle.Provision(name); err != nil {
 			fmt.Fprintf(os.Stderr, "%v\n", err)
 			return 1
 		}
@@ -89,4 +87,26 @@ func RunCommand(cmd docker.Commander, cfg config.Config) int {
 	}
 
 	return cmd.RunInteractive("docker", claudeArgs...)
+}
+
+// buildContextBundle assembles the provisioners for a new container based on config.
+// In legacy mode (default): copies ~/.claude wholesale, then provisions credentials.
+// In non-legacy mode: provisions credentials, then runs element-specific provisioners.
+func buildContextBundle(cmd docker.Commander, cfg config.Config, projectPath string) *docker.ContextBundle {
+	b := new(docker.ContextBundle)
+
+	if cfg.Provisioning.IsLegacy() {
+		b.AddOptional(&docker.ClaudeDirProvisioner{Cmd: cmd})
+		b.Add(&docker.CredentialsProvisioner{Cmd: cmd})
+	} else {
+		b.Add(&docker.CredentialsProvisioner{Cmd: cmd})
+		for _, elem := range cfg.Provisioning.Elements {
+			switch elem {
+			case "mcp_servers":
+				b.AddOptional(&docker.MCPProvisioner{Cmd: cmd, ProjectPath: projectPath})
+			}
+		}
+	}
+
+	return b
 }
