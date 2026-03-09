@@ -20,5 +20,7 @@ func ShellCommand(cmd docker.Commander) int {
 		return 1
 	}
 
-	return cmd.RunInteractive("docker", "exec", "-it", name, "/bin/bash")
+	args := append([]string{"exec", "-it"}, termEnvArgs()...)
+	args = append(args, name, "/bin/bash")
+	return cmd.RunInteractive("docker", args...)
 }
