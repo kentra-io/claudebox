@@ -51,7 +51,7 @@ func CreateContainer(cmd Commander, opts ContainerOpts) error {
 		"-e", "COMPOSE_PROJECT_NAME=" + opts.ComposePrefix,
 		"-e", "CLAUDEBOX_CONTAINER_NAME=" + opts.Name,
 		"-e", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1",
-	}
+	)
 
 	// Add custom env vars
 	for k, v := range opts.Config.Env {
