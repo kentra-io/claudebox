@@ -112,14 +112,7 @@ func worktreeRm(cmd docker.Commander, branch string) int {
 	mergedOut, _, exitCode, err := cmd.Run("git", "branch", "--merged", "HEAD")
 	merged := false
 	if err == nil && exitCode == 0 {
-		for _, line := range strings.Split(mergedOut, "\n") {
-			name := strings.TrimPrefix(strings.TrimSpace(line), "* ")
-			name = strings.TrimSpace(name)
-			if name == branch {
-				merged = true
-				break
-			}
-		}
+		merged = branchInMergedOutput(mergedOut, branch)
 	}
 
 	if !merged {
@@ -153,4 +146,19 @@ func worktreeRm(cmd docker.Commander, branch string) int {
 
 	fmt.Printf("Removed worktree and branch %s.\n", branch)
 	return 0
+}
+
+// branchInMergedOutput checks if branch appears in `git branch --merged` output.
+// Handles prefixes: "* " (current branch), "+ " (checked out in another worktree).
+func branchInMergedOutput(output, branch string) bool {
+	for _, line := range strings.Split(output, "\n") {
+		name := strings.TrimSpace(line)
+		name = strings.TrimPrefix(name, "* ")
+		name = strings.TrimPrefix(name, "+ ")
+		name = strings.TrimSpace(name)
+		if name == branch {
+			return true
+		}
+	}
+	return false
 }
