@@ -1,0 +1,61 @@
+# Claudebox — Persistent container image for running Claude Code agents
+# Ubuntu 24.04 with Node 22, Docker CLI + Compose, Claude Code CLI, and dev tools
+
+FROM ubuntu:24.04
+
+ENV DEBIAN_FRONTEND=noninteractive
+ENV LANG=C.UTF-8
+ENV LC_ALL=C.UTF-8
+ENV PATH="/home/agent/.local/bin:${PATH}"
+
+# System packages
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    git curl python3 ripgrep jq build-essential ca-certificates gnupg tmux socat \
+  && rm -rf /var/lib/apt/lists/*
+
+# Node.js 22 via NodeSource
+RUN curl -fsSL https://deb.nodesource.com/setup_22.x | bash - \
+  && apt-get install -y nodejs \
+  && rm -rf /var/lib/apt/lists/*
+
+# Docker CLI + Compose plugin (client only, no daemon)
+RUN install -m 0755 -d /etc/apt/keyrings \
+  && curl -fsSL https://download.docker.com/linux/ubuntu/gpg -o /etc/apt/keyrings/docker.asc \
+  && chmod a+r /etc/apt/keyrings/docker.asc \
+  && echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/docker.asc] \
+     https://download.docker.com/linux/ubuntu $(. /etc/os-release && echo "$VERSION_CODENAME") stable" \
+     > /etc/apt/sources.list.d/docker.list \
+  && apt-get update \
+  && apt-get install -y --no-install-recommends docker-ce-cli docker-compose-plugin \
+  && rm -rf /var/lib/apt/lists/*
+
+# Claude Code CLI (installs to /root/.local/bin/claude)
+RUN curl -fsSL https://claude.ai/install.sh | bash \
+  && cp /root/.local/bin/claude /usr/local/bin/claude \
+  && chmod +x /usr/local/bin/claude
+
+# Docker Compose bridge helper (connects agent to compose networks + socat forwarding)
+COPY dcompose-bridge /usr/local/bin/dcompose-bridge
+RUN chmod +x /usr/local/bin/dcompose-bridge
+
+# Docker wrapper — intercepts `docker compose up` and auto-runs dcompose-bridge
+COPY docker-compose-wrapper /usr/local/bin/docker
+RUN chmod +x /usr/local/bin/docker
+
+# Create agent user with UID 501 (matches macOS default user)
+# GID 20 = staff on macOS; use dialout as fallback on Linux
+RUN groupadd -g 20 agentgroup 2>/dev/null || true \
+  && useradd -m -u 501 -g 20 -s /bin/bash agent 2>/dev/null \
+  || useradd -m -u 501 -s /bin/bash agent
+
+# Ensure agent home dirs exist for Claude runtime state
+# Note: .claude/ is NOT created here — it's provisioned via docker cp at runtime
+# to avoid double-nesting issues
+RUN mkdir -p /home/agent/.local/bin /home/agent/workspace \
+  && chown -R 501:20 /home/agent
+
+USER agent
+WORKDIR /home/agent
+
+ENTRYPOINT ["tail"]
+CMD ["-f", "/dev/null"]

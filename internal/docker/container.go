@@ -1,0 +1,110 @@
+package docker
+
+import (
+	"fmt"
+	"strings"
+
+	"github.com/swarmhq/claudebox/internal/config"
+)
+
+// ContainerOpts holds all parameters for creating a container.
+type ContainerOpts struct {
+	Name          string
+	ImageName     string
+	ProjectPath   string
+	Worktree      string
+	ComposePrefix string
+	NetworkName   string
+	Config        config.Config
+}
+
+// CreateContainer creates and starts a new claudebox container.
+func CreateContainer(cmd Commander, opts ContainerOpts) error {
+	args := []string{
+		"create",
+		"--name", opts.Name,
+		"--network", opts.NetworkName,
+		"--label", "claudebox.managed=true",
+		"--label", "claudebox.project-path=" + opts.ProjectPath,
+		"--label", "claudebox.compose-prefix=" + opts.ComposePrefix,
+		"--label", "claudebox.worktree=" + opts.Worktree,
+		"--entrypoint", "tail",
+		"--cap-drop=ALL",
+		"--cap-add=NET_RAW",
+		"--security-opt=no-new-privileges",
+		"--tmpfs", fmt.Sprintf("/tmp:size=%s", opts.Config.Resources.TmpfsSize),
+		"--cpus", fmt.Sprintf("%d", opts.Config.Resources.CPUs),
+		"--memory", opts.Config.Resources.Memory,
+		"-v", fmt.Sprintf("%s:%s", opts.ProjectPath, opts.ProjectPath),
+		"-w", opts.ProjectPath,
+		"-e", "DOCKER_HOST=tcp://claudebox-socket-proxy:2375",
+		"-e", "COMPOSE_PROJECT_NAME=" + opts.ComposePrefix,
+		"-e", "CLAUDEBOX_CONTAINER_NAME=" + opts.Name,
+		"-e", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1",
+	}
+
+	// Add custom env vars
+	for k, v := range opts.Config.Env {
+		args = append(args, "-e", k+"="+v)
+	}
+
+	// Image and entrypoint arg
+	args = append(args, opts.ImageName, "-f", "/dev/null")
+
+	if err := runDocker(cmd, args...); err != nil {
+		return err
+	}
+	return runDocker(cmd, "start", opts.Name)
+}
+
+// DestroyContainer force-removes a container.
+func DestroyContainer(cmd Commander, name string) error {
+	return runDocker(cmd, "rm", "-f", name)
+}
+
+// ContainerInfo holds parsed container information.
+type ContainerInfo struct {
+	Name        string
+	Status      string
+	ProjectPath string
+	Worktree    string
+}
+
+// ListContainers returns all claudebox-managed containers.
+func ListContainers(cmd Commander) ([]ContainerInfo, error) {
+	stdout, _, exitCode, err := cmd.Run("docker", "ps", "-a",
+		"--filter", "label=claudebox.managed=true",
+		"--format", `{{.Names}}\t{{.Status}}\t{{.Label "claudebox.project-path"}}\t{{.Label "claudebox.worktree"}}`)
+	if err != nil {
+		return nil, err
+	}
+	if exitCode != 0 {
+		return nil, fmt.Errorf("docker ps exited %d", exitCode)
+	}
+
+	stdout = strings.TrimSpace(stdout)
+	if stdout == "" {
+		return nil, nil
+	}
+
+	var containers []ContainerInfo
+	for _, line := range strings.Split(stdout, "\n") {
+		parts := strings.Split(line, "\t")
+		if len(parts) < 4 {
+			continue
+		}
+		containers = append(containers, ContainerInfo{
+			Name:        parts[0],
+			Status:      parts[1],
+			ProjectPath: parts[2],
+			Worktree:    parts[3],
+		})
+	}
+	return containers, nil
+}
+
+// IsRunning checks if a container exists and is running.
+func IsRunning(cmd Commander, name string) bool {
+	stdout, _, exitCode, _ := cmd.Run("docker", "inspect", "-f", "{{.State.Running}}", name)
+	return exitCode == 0 && strings.TrimSpace(stdout) == "true"
+}

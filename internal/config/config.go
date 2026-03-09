@@ -1,0 +1,147 @@
+package config
+
+import (
+	"io"
+	"os"
+	"path/filepath"
+
+	"gopkg.in/yaml.v3"
+)
+
+// Config holds the full claudebox configuration.
+type Config struct {
+	Image     string            `yaml:"image"`
+	Resources ResourcesConfig   `yaml:"resources"`
+	Network   NetworkConfig     `yaml:"network"`
+	Env       map[string]string `yaml:"env"`
+	Claude    ClaudeConfig      `yaml:"claude"`
+}
+
+type ResourcesConfig struct {
+	CPUs      int    `yaml:"cpus"`
+	Memory    string `yaml:"memory"`
+	TmpfsSize string `yaml:"tmpfs_size"`
+}
+
+type NetworkConfig struct {
+	ExposeHostPorts []int `yaml:"expose_host_ports"`
+}
+
+type ClaudeConfig struct {
+	Model        string `yaml:"model"`
+	MaxTurns     int    `yaml:"max_turns"`
+	SystemPrompt string `yaml:"system_prompt"`
+}
+
+// Defaults returns the default configuration.
+func Defaults() Config {
+	return Config{
+		Image: "claudebox-agent:latest",
+		Resources: ResourcesConfig{
+			CPUs:      2,
+			Memory:    "8g",
+			TmpfsSize: "2g",
+		},
+		Network: NetworkConfig{
+			ExposeHostPorts: []int{},
+		},
+		Env: map[string]string{},
+		Claude: ClaudeConfig{
+			Model:        "sonnet",
+			MaxTurns:     50,
+			SystemPrompt: "",
+		},
+	}
+}
+
+// Load searches upward from dir for claudebox.yaml and returns the merged config.
+// If dir is empty, uses the current working directory.
+func Load(dir string) (Config, error) {
+	if dir == "" {
+		var err error
+		dir, err = os.Getwd()
+		if err != nil {
+			return Defaults(), nil
+		}
+	}
+
+	path := findConfigFile(dir)
+	if path == "" {
+		return Defaults(), nil
+	}
+
+	f, err := os.Open(path)
+	if err != nil {
+		return Defaults(), nil
+	}
+	defer f.Close()
+
+	return LoadFrom(f)
+}
+
+// LoadFrom reads a config from a reader and merges with defaults.
+func LoadFrom(r io.Reader) (Config, error) {
+	cfg := Defaults()
+
+	data, err := io.ReadAll(r)
+	if err != nil {
+		return cfg, err
+	}
+
+	// Parse into a partial struct to overlay on defaults
+	var overlay Config
+	if err := yaml.Unmarshal(data, &overlay); err != nil {
+		return cfg, err
+	}
+
+	// Merge overlay onto defaults
+	if overlay.Image != "" {
+		cfg.Image = overlay.Image
+	}
+	if overlay.Resources.CPUs != 0 {
+		cfg.Resources.CPUs = overlay.Resources.CPUs
+	}
+	if overlay.Resources.Memory != "" {
+		cfg.Resources.Memory = overlay.Resources.Memory
+	}
+	if overlay.Resources.TmpfsSize != "" {
+		cfg.Resources.TmpfsSize = overlay.Resources.TmpfsSize
+	}
+	if overlay.Network.ExposeHostPorts != nil {
+		cfg.Network.ExposeHostPorts = overlay.Network.ExposeHostPorts
+	}
+	if overlay.Env != nil {
+		cfg.Env = overlay.Env
+	}
+	if overlay.Claude.Model != "" {
+		cfg.Claude.Model = overlay.Claude.Model
+	}
+	if overlay.Claude.MaxTurns != 0 {
+		cfg.Claude.MaxTurns = overlay.Claude.MaxTurns
+	}
+	if overlay.Claude.SystemPrompt != "" {
+		cfg.Claude.SystemPrompt = overlay.Claude.SystemPrompt
+	}
+
+	return cfg, nil
+}
+
+// findConfigFile walks upward from dir looking for claudebox.yaml.
+func findConfigFile(dir string) string {
+	dir, err := filepath.Abs(dir)
+	if err != nil {
+		return ""
+	}
+
+	for {
+		candidate := filepath.Join(dir, "claudebox.yaml")
+		if _, err := os.Stat(candidate); err == nil {
+			return candidate
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			return ""
+		}
+		dir = parent
+	}
+}

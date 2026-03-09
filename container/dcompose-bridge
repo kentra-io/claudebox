@@ -1,0 +1,207 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# dcompose-bridge — Connect a Claudebox container to Docker Compose service networks
+# and set up socat port forwarding so services are reachable at localhost.
+#
+# Usage:
+#   dcompose-bridge [options] [compose-file]
+#     -f FILE    Compose file (default: docker-compose.yml)
+#     -d         Disconnect and clean up (kill socat, disconnect network)
+#     -h         Show this help
+#
+# Prerequisites:
+#   - CLAUDEBOX_CONTAINER_NAME env var must be set (set automatically in Claudebox containers)
+#   - COMPOSE_PROJECT_NAME env var must be set (set automatically in Claudebox containers)
+#   - socat must be installed
+#   - docker compose services must be running
+
+PID_FILE="/tmp/dcompose-bridge.pids"
+NET_FILE="/tmp/dcompose-bridge.nets"
+
+usage() {
+  sed -n '3,12p' "$0" | sed 's/^# \?//'
+  exit 0
+}
+
+COMPOSE_FILE=""
+DISCONNECT=false
+PROFILES=()
+
+# Parse flags — supports -f, -d, -h, --profile, --file
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -f|--file) COMPOSE_FILE="$2"; shift 2 ;;
+    -f=*) COMPOSE_FILE="${1#-f=}"; shift ;;
+    --file=*) COMPOSE_FILE="${1#--file=}"; shift ;;
+    --profile) PROFILES+=("$2"); shift 2 ;;
+    --profile=*) PROFILES+=("${1#--profile=}"); shift ;;
+    -d) DISCONNECT=true; shift ;;
+    -h) usage ;;
+    -*) echo "Unknown option: $1" >&2; usage ;;
+    *) COMPOSE_FILE="$1"; shift ;;  # Positional arg as compose file
+  esac
+done
+
+# Default compose file
+if [ -z "$COMPOSE_FILE" ]; then
+  if [ -f "docker-compose.yml" ]; then
+    COMPOSE_FILE="docker-compose.yml"
+  elif [ -f "docker-compose.yaml" ]; then
+    COMPOSE_FILE="docker-compose.yaml"
+  elif [ -f "compose.yml" ]; then
+    COMPOSE_FILE="compose.yml"
+  elif [ -f "compose.yaml" ]; then
+    COMPOSE_FILE="compose.yaml"
+  else
+    echo "Error: No compose file found. Specify one with -f." >&2
+    exit 1
+  fi
+fi
+
+# Build compose command prefix with file and profile flags
+COMPOSE_CMD=(docker compose -f "$COMPOSE_FILE")
+for p in "${PROFILES[@]}"; do
+  COMPOSE_CMD+=(--profile "$p")
+done
+
+# --- Disconnect mode ---
+if [ "$DISCONNECT" = true ]; then
+  echo "Cleaning up dcompose-bridge..."
+
+  # Kill socat processes
+  if [ -f "$PID_FILE" ]; then
+    while IFS= read -r pid; do
+      if kill -0 "$pid" 2>/dev/null; then
+        kill "$pid" 2>/dev/null || true
+        echo "  Killed socat PID $pid"
+      fi
+    done < "$PID_FILE"
+    rm -f "$PID_FILE"
+  fi
+
+  # Disconnect from networks
+  if [ -f "$NET_FILE" ]; then
+    while IFS= read -r net; do
+      if docker network disconnect "$net" "$CLAUDEBOX_CONTAINER_NAME" 2>/dev/null; then
+        echo "  Disconnected from network $net"
+      fi
+    done < "$NET_FILE"
+    rm -f "$NET_FILE"
+  fi
+
+  echo "Cleanup complete."
+  exit 0
+fi
+
+# --- Validate environment ---
+if [ -z "${CLAUDEBOX_CONTAINER_NAME:-}" ]; then
+  echo "Error: CLAUDEBOX_CONTAINER_NAME is not set." >&2
+  echo "This script is designed to run inside Claudebox containers." >&2
+  echo "On the host, use 'docker compose up' directly — no bridge needed." >&2
+  exit 1
+fi
+
+if [ -z "${COMPOSE_PROJECT_NAME:-}" ]; then
+  echo "Error: COMPOSE_PROJECT_NAME is not set." >&2
+  exit 1
+fi
+
+if ! command -v socat &>/dev/null; then
+  echo "Error: socat is not installed." >&2
+  exit 1
+fi
+
+if ! command -v jq &>/dev/null; then
+  echo "Error: jq is not installed." >&2
+  exit 1
+fi
+
+# --- Parse compose config ---
+CONFIG_JSON=$("${COMPOSE_CMD[@]}" config --format json 2>/dev/null)
+if [ -z "$CONFIG_JSON" ]; then
+  echo "Error: Failed to parse compose config from $COMPOSE_FILE" >&2
+  exit 1
+fi
+
+# Get network names (compose prefixes with project name)
+NETWORK_KEYS=$(echo "$CONFIG_JSON" | jq -r '.networks | keys[]' 2>/dev/null || true)
+if [ -z "$NETWORK_KEYS" ]; then
+  # If no explicit networks, compose creates a default one
+  NETWORK_KEYS="default"
+fi
+
+# Clean up any previous bridge state
+if [ -f "$PID_FILE" ]; then
+  while IFS= read -r pid; do
+    kill "$pid" 2>/dev/null || true
+  done < "$PID_FILE"
+  rm -f "$PID_FILE"
+fi
+rm -f "$NET_FILE"
+
+# --- Connect to compose networks ---
+for net_key in $NETWORK_KEYS; do
+  full_net="${COMPOSE_PROJECT_NAME}_${net_key}"
+
+  # Check if already connected
+  if docker network inspect "$full_net" 2>/dev/null | jq -e --arg name "$CLAUDEBOX_CONTAINER_NAME" '.[] | .Containers | to_entries[] | select(.value.Name == $name)' &>/dev/null; then
+    echo "Already connected to network $full_net"
+  else
+    if docker network connect "$full_net" "$CLAUDEBOX_CONTAINER_NAME" 2>/dev/null; then
+      echo "Connected to network $full_net"
+    else
+      echo "Warning: Failed to connect to network $full_net (may not exist yet)" >&2
+      continue
+    fi
+  fi
+  echo "$full_net" >> "$NET_FILE"
+done
+
+# --- Set up socat port forwarding ---
+# Extract service port mappings: service_name -> target_port, published_port
+PORT_MAPPINGS=$(echo "$CONFIG_JSON" | jq -r '
+  .services | to_entries[] |
+  .key as $svc |
+  (.value.ports // [])[] |
+  if type == "object" then
+    "\($svc) \(.target) \(.published // .target)"
+  elif type == "string" then
+    # Handle "host:container" or just "container" format
+    (split(":") | if length == 2 then "\($svc) \(.[1]) \(.[0])" elif length == 1 then "\($svc) \(.[0]) \(.[0])" else empty end)
+  else empty end
+' 2>/dev/null || true)
+
+if [ -z "$PORT_MAPPINGS" ]; then
+  echo "No port mappings found in compose config."
+  echo "Bridge connected to networks. Services are reachable by service name."
+  exit 0
+fi
+
+FORWARDED=0
+while IFS=' ' read -r service target_port published_port; do
+  [ -z "$service" ] && continue
+
+  # Check if something is already listening on the published port
+  if socat -u OPEN:/dev/null TCP:127.0.0.1:"$published_port",connect-timeout=1 2>/dev/null; then
+    echo "Warning: Port $published_port already in use, skipping forward for $service:$target_port" >&2
+    continue
+  fi
+
+  # Start socat forwarder
+  socat TCP-LISTEN:"$published_port",fork,reuseaddr,bind=127.0.0.1 TCP:"$service":"$target_port" &
+  SOCAT_PID=$!
+
+  # Verify it started
+  if kill -0 "$SOCAT_PID" 2>/dev/null; then
+    echo "$SOCAT_PID" >> "$PID_FILE"
+    echo "  localhost:$published_port -> $service:$target_port (PID $SOCAT_PID)"
+    FORWARDED=$((FORWARDED + 1))
+  else
+    echo "Warning: Failed to start socat for $service:$target_port" >&2
+  fi
+done <<< "$PORT_MAPPINGS"
+
+echo ""
+echo "Bridge active: $FORWARDED port(s) forwarded."
+echo "Run 'dcompose-bridge -d' to disconnect."

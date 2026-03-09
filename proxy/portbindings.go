@@ -1,0 +1,99 @@
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"flag"
+	"io"
+	"log/slog"
+	"net/http"
+	"os"
+	"strconv"
+	"strings"
+)
+
+// dropPublishPorts is set via -droppublishports flag or SP_DROPPUBLISHPORTS env var.
+var dropPublishPorts bool
+
+func init() {
+	defaultVal := false
+	if val, ok := os.LookupEnv("SP_DROPPUBLISHPORTS"); ok {
+		if parsedVal, err := strconv.ParseBool(val); err == nil {
+			defaultVal = parsedVal
+		}
+	}
+	flag.BoolVar(&dropPublishPorts, "droppublishports", defaultVal, "strip HostConfig.PortBindings from container create/update requests")
+}
+
+// stripPortBindings removes HostConfig.PortBindings from container create and
+// update requests. This prevents compose services from binding to host ports,
+// eliminating port collisions when multiple agents run the same compose file.
+//
+// Unlike checkUnsafe (which rejects requests), this modifies the request body
+// in-place and lets it proceed. Uses map[string]any to preserve all fields.
+func stripPortBindings(drop bool, r *http.Request) error {
+	if !drop {
+		return nil
+	}
+
+	if r.Method != http.MethodPost {
+		return nil
+	}
+
+	pathParts := strings.Split(r.URL.Path, "/")
+	isCreate := len(pathParts) >= 4 && pathParts[len(pathParts)-2] == "containers" && pathParts[len(pathParts)-1] == "create"
+	isUpdate := len(pathParts) >= 5 && pathParts[len(pathParts)-3] == "containers" && pathParts[len(pathParts)-1] == "update"
+
+	if !isCreate && !isUpdate {
+		return nil
+	}
+
+	body, err := readAndRestoreBody(r)
+	if err != nil {
+		return err
+	}
+
+	var parsed map[string]any
+	if err := json.Unmarshal(body, &parsed); err != nil {
+		slog.Debug("failed to parse container request for port binding strip", "error", err)
+		return nil // Don't fail if we can't parse
+	}
+
+	// Check if HostConfig.PortBindings exists
+	hcRaw, ok := parsed["HostConfig"]
+	if !ok {
+		return nil
+	}
+	hc, ok := hcRaw.(map[string]any)
+	if !ok {
+		return nil
+	}
+	pbRaw, ok := hc["PortBindings"]
+	if !ok || pbRaw == nil {
+		return nil
+	}
+
+	// Log what we're stripping
+	if pb, ok := pbRaw.(map[string]any); ok && len(pb) > 0 {
+		ports := make([]string, 0, len(pb))
+		for p := range pb {
+			ports = append(ports, p)
+		}
+		slog.Debug("stripping PortBindings from request", "ports", ports, "path", r.URL.Path)
+	}
+
+	// Remove PortBindings
+	delete(hc, "PortBindings")
+	parsed["HostConfig"] = hc
+
+	// Re-marshal and replace request body
+	newBody, err := json.Marshal(parsed)
+	if err != nil {
+		return err
+	}
+
+	r.Body = io.NopCloser(bytes.NewReader(newBody))
+	r.ContentLength = int64(len(newBody))
+
+	return nil
+}

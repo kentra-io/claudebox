@@ -1,0 +1,11 @@
+{
+  "name": "claudebox-root",
+  "version": "0.1.0",
+  "private": true,
+  "scripts": {
+    "build": "go build -o cb .",
+    "test": "go test ./...",
+    "test:e2e": "cd test/e2e && go test -v -count=1",
+    "images": "go build -o cb . && ./cb build"
+  }
+}

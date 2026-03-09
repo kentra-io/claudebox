@@ -1,0 +1,20 @@
+# Claudebox configuration
+# Place as claudebox.yaml in your project root
+
+image: claudebox-agent:latest     # Override base image
+
+resources:
+  cpus: 2
+  memory: 8g
+  tmpfs_size: 2g                  # Ephemeral /tmp — increase if builds run out of space
+
+network:
+  expose_host_ports: []           # e.g. [3001, 5432] — socat forwarders
+
+env:                              # Extra env vars passed to container
+  NODE_ENV: development
+
+claude:
+  model: sonnet
+  max_turns: 50
+  system_prompt: ""               # Prepended to default system prompt

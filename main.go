@@ -1,0 +1,147 @@
+package main
+
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+
+	"github.com/swarmhq/claudebox/internal/cmd"
+	"github.com/swarmhq/claudebox/internal/config"
+	"github.com/swarmhq/claudebox/internal/docker"
+)
+
+const helpText = `claudebox — run Claude Code in sandboxed Docker containers
+
+Usage:
+  cb run              Create container (if needed) and start a Claude session
+  cb shell            Open interactive bash in the container
+  cb attach           Resume a Claude session (claude --resume)
+  cb list             List all claudebox containers
+  cb destroy [name]   Remove a container (default: current project)
+  cb build            Build proxy and agent Docker images
+  cb worktree create <branch>  Create a git worktree
+
+Options:
+  --help, -h          Show this help message
+  --version, -v       Show version
+
+Aliases:
+  run     (default when no command given)
+  ls      → list
+  rm      → destroy
+  wt      → worktree
+`
+
+const version = "0.1.0"
+
+func main() {
+	os.Exit(run(os.Args[1:]))
+}
+
+func run(args []string) int {
+	if len(args) == 0 {
+		return runDefault()
+	}
+
+	switch args[0] {
+	case "--help", "-h":
+		fmt.Print(helpText)
+		return 0
+
+	case "--version", "-v":
+		fmt.Printf("claudebox %s\n", version)
+		return 0
+
+	case "run":
+		return runDefault()
+
+	case "shell":
+		return cmd.ShellCommand(realCmd())
+
+	case "attach":
+		return cmd.AttachCommand(realCmd())
+
+	case "list", "ls":
+		return cmd.ListCommand(realCmd())
+
+	case "destroy", "rm":
+		target := ""
+		if len(args) > 1 {
+			target = args[1]
+		}
+		return cmd.DestroyCommand(realCmd(), target)
+
+	case "build":
+		root := findClaudeboxRoot()
+		return cmd.BuildCommand(realCmd(), root)
+
+	case "worktree", "wt":
+		action := ""
+		branch := ""
+		if len(args) > 1 {
+			action = args[1]
+		}
+		if len(args) > 2 {
+			branch = args[2]
+		}
+		return cmd.WorktreeCommand(realCmd(), action, branch)
+
+	default:
+		fmt.Fprintf(os.Stderr, "Unknown command: %s\nRun 'cb --help' for usage.\n", args[0])
+		return 1
+	}
+}
+
+func runDefault() int {
+	c := realCmd()
+	cfg, err := config.Load("")
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "failed to load config: %v\n", err)
+		return 1
+	}
+	return cmd.RunCommand(c, cfg)
+}
+
+func realCmd() docker.Commander {
+	return &docker.RealCommander{}
+}
+
+// findClaudeboxRoot returns the directory containing this binary's source.
+// For development: walk up from cwd looking for proxy/ and container/ dirs.
+// For installed binary: use the binary's own directory.
+func findClaudeboxRoot() string {
+	// Try from binary location first
+	exe, err := os.Executable()
+	if err == nil {
+		dir := filepath.Dir(exe)
+		if isClaudeboxRoot(dir) {
+			return dir
+		}
+	}
+
+	// Walk up from cwd
+	cwd, err := os.Getwd()
+	if err != nil {
+		return "."
+	}
+
+	dir := cwd
+	for {
+		if isClaudeboxRoot(dir) {
+			return dir
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			break
+		}
+		dir = parent
+	}
+
+	return cwd
+}
+
+func isClaudeboxRoot(dir string) bool {
+	_, err1 := os.Stat(filepath.Join(dir, "proxy", "Dockerfile"))
+	_, err2 := os.Stat(filepath.Join(dir, "container", "Dockerfile"))
+	return err1 == nil && err2 == nil
+}

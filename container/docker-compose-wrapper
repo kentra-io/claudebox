@@ -1,0 +1,80 @@
+#!/usr/bin/env bash
+# docker-compose-wrapper — Transparent wrapper around `docker` that automatically
+# runs dcompose-bridge after `docker compose up` succeeds.
+#
+# Installed as /usr/local/bin/docker in Claudebox containers, ahead of /usr/bin/docker.
+# All commands are passed through to the real Docker CLI at /usr/bin/docker.
+
+REAL_DOCKER=/usr/bin/docker
+
+# Detect `docker compose up` (with or without flags between compose and up)
+is_compose_up() {
+  local found_compose=false
+  for arg in "$@"; do
+    if [ "$found_compose" = false ] && [ "$arg" = "compose" ]; then
+      found_compose=true
+    elif [ "$found_compose" = true ] && [ "$arg" = "up" ]; then
+      return 0
+    fi
+  done
+  return 1
+}
+
+# Extract compose-level flags (-f/--file, --profile) that appear between
+# "compose" and the subcommand ("up"). These need to be forwarded to dcompose-bridge.
+get_compose_flags() {
+  local found_compose=false
+  local next_is_value=false
+  local current_flag=""
+  for arg in "$@"; do
+    if [ "$next_is_value" = true ]; then
+      echo "$current_flag" "$arg"
+      next_is_value=false
+      continue
+    fi
+    if [ "$found_compose" = false ]; then
+      [ "$arg" = "compose" ] && found_compose=true
+      continue
+    fi
+    # Stop at the subcommand (up, down, etc. — anything not starting with -)
+    case "$arg" in
+      -f|--file|--profile)
+        current_flag="$arg"
+        next_is_value=true
+        ;;
+      -f=*|--file=*|--profile=*)
+        echo "$arg"
+        ;;
+      -*)
+        # Other flags (e.g. --env-file) — skip
+        ;;
+      *)
+        # Reached subcommand, stop
+        break
+        ;;
+    esac
+  done
+}
+
+# Pass through to real docker
+"$REAL_DOCKER" "$@"
+exit_code=$?
+
+# If it was `docker compose up` and it succeeded, auto-bridge
+if [ $exit_code -eq 0 ] && is_compose_up "$@" && [ -n "${CLAUDEBOX_CONTAINER_NAME:-}" ]; then
+  # Extract compose-level flags to forward to the bridge
+  bridge_args=()
+  while IFS= read -r line; do
+    [ -z "$line" ] && continue
+    # Split "flag value" pairs
+    read -r flag value <<< "$line"
+    if [ -n "$flag" ]; then
+      bridge_args+=("$flag" "$value")
+    fi
+  done < <(get_compose_flags "$@")
+
+  echo "[dcompose-bridge] Auto-connecting to compose network..."
+  dcompose-bridge "${bridge_args[@]}" 2>&1 || true
+fi
+
+exit $exit_code
