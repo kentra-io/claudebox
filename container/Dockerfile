@@ -6,7 +6,7 @@ FROM ubuntu:24.04
 ENV DEBIAN_FRONTEND=noninteractive
 ENV LANG=C.UTF-8
 ENV LC_ALL=C.UTF-8
-ENV PATH="/home/agent/.local/bin:${PATH}"
+ENV PATH="/home/agent/.local/bin:/home/agent/go/bin:${PATH}"
 
 # System packages
 RUN apt-get update && apt-get install -y --no-install-recommends \
@@ -17,6 +17,11 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 RUN curl -fsSL https://deb.nodesource.com/setup_22.x | bash - \
   && apt-get install -y nodejs \
   && rm -rf /var/lib/apt/lists/*
+
+# Go (latest stable)
+RUN curl -fsSL https://go.dev/dl/go1.24.1.linux-$(dpkg --print-architecture).tar.gz \
+    | tar -C /usr/local -xz
+ENV PATH="/usr/local/go/bin:${PATH}"
 
 # Docker CLI + Compose plugin (client only, no daemon)
 RUN install -m 0755 -d /etc/apt/keyrings \

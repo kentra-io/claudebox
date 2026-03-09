@@ -3,6 +3,7 @@ package naming
 import (
 	"crypto/sha256"
 	"fmt"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
@@ -65,4 +66,44 @@ func detectFromPaths(gitRoot, cwd string) string {
 	}
 	// In a worktree — extract the last path component
 	return filepath.Base(cwd)
+}
+
+// resolveGitDir resolves a potentially relative git dir path against a base directory.
+func resolveGitDir(rawGitDir, baseDir string) string {
+	if filepath.IsAbs(rawGitDir) {
+		return filepath.Clean(rawGitDir)
+	}
+	return filepath.Clean(filepath.Join(baseDir, rawGitDir))
+}
+
+// GitCommonDir returns the absolute path to the shared .git directory.
+// Returns "" if not in a git repository.
+func GitCommonDir() string {
+	return GitCommonDirIn("")
+}
+
+// GitCommonDirIn returns the absolute path to the shared .git directory
+// for the given directory. If dir is empty, uses current working directory.
+// Returns "" on error.
+func GitCommonDirIn(dir string) string {
+	cmd := exec.Command("git", "rev-parse", "--git-common-dir")
+	if dir != "" {
+		cmd.Dir = dir
+	}
+	out, err := cmd.Output()
+	if err != nil {
+		return ""
+	}
+
+	raw := strings.TrimSpace(string(out))
+
+	baseDir := dir
+	if baseDir == "" {
+		baseDir, err = os.Getwd()
+		if err != nil {
+			return ""
+		}
+	}
+
+	return resolveGitDir(raw, baseDir)
 }
