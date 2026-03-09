@@ -18,6 +18,20 @@ make test-e2e-short # Without Claude API calls (requires Docker)
 make test-e2e       # Full (requires Docker + Claude auth)
 ```
 
+## Testing Rules
+
+1. **Run `make test` after changing any `.go` file.** No exceptions. If tests fail, fix the implementation — NEVER modify existing tests to make them pass.
+2. Every new behavior MUST have a test. Every bug fix MUST have a regression test.
+3. Tests verify **observable behavior** (return values, errors, side effects), not implementation details. A test that breaks when you refactor without changing behavior is a bad test.
+4. Mock ONLY at the `Commander` interface (the Docker/OS boundary). Do not mock internal functions.
+5. Use table-driven tests for multiple cases of the same function.
+6. Write one test, make it pass, then write the next. Do NOT write all tests first.
+
+### Definition of Done
+- [ ] `make test` passes
+- [ ] `make build` succeeds
+- [ ] New/changed behavior has tests
+
 ## Architecture
 
 Three independent build targets with separate `go.mod` files:
