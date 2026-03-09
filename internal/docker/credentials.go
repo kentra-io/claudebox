@@ -41,6 +41,77 @@ func CopyClaudeDir(cmd Commander, containerName string) error {
 	return nil
 }
 
+// ClaudeDirProvisioner wraps CopyClaudeDir for use in a ContextBundle.
+type ClaudeDirProvisioner struct{ Cmd Commander }
+
+func (p *ClaudeDirProvisioner) Provision(name string) error {
+	return CopyClaudeDir(p.Cmd, name)
+}
+
+// CredentialsProvisioner wraps ProvisionKeychainCredentials for use in a ContextBundle.
+type CredentialsProvisioner struct{ Cmd Commander }
+
+func (p *CredentialsProvisioner) Provision(name string) error {
+	return ProvisionKeychainCredentials(p.Cmd, name)
+}
+
+// MCPProvisioner extracts local/user-scoped MCP servers from the host's ~/.claude.json
+// and writes a reconstructed ~/.claude.json into the container. It is a noop if
+// ~/.claude.json is absent or has no entry for the given project path.
+type MCPProvisioner struct {
+	Cmd         Commander
+	ProjectPath string
+}
+
+func (p *MCPProvisioner) Provision(name string) error {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return nil
+	}
+
+	data, err := os.ReadFile(filepath.Join(home, ".claude.json"))
+	if err != nil {
+		return nil // file absent, noop
+	}
+
+	var hostClaude map[string]interface{}
+	if err := json.Unmarshal(data, &hostClaude); err != nil {
+		return nil // malformed, skip
+	}
+
+	mcpServers, ok := hostClaude["mcpServers"].(map[string]interface{})
+	if !ok {
+		return nil // no mcpServers section
+	}
+
+	projectEntry, ok := mcpServers[p.ProjectPath]
+	if !ok {
+		return nil // no entry for this project
+	}
+
+	reconstructed := map[string]interface{}{
+		"hasCompletedOnboarding": true,
+		"mcpServers": map[string]interface{}{
+			p.ProjectPath: projectEntry,
+		},
+	}
+
+	out, err := json.MarshalIndent(reconstructed, "", "  ")
+	if err != nil {
+		return fmt.Errorf("mcp: marshal ~/.claude.json: %w", err)
+	}
+
+	_, stderr, exitCode, err := p.Cmd.RunWithInput("docker",
+		string(out),
+		"exec", "-i", name,
+		"sh", "-c", "cat > /home/agent/.claude.json")
+	if err != nil || exitCode != 0 {
+		return fmt.Errorf("mcp: write ~/.claude.json: %s", stderr)
+	}
+
+	return nil
+}
+
 // InjectIdleNotificationHook installs a Claude Code Stop hook inside the container
 // that writes a terminal bell (\a) to /dev/tty when Claude finishes a task.
 func InjectIdleNotificationHook(cmd Commander, containerName string) error {

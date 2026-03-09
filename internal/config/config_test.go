@@ -119,3 +119,78 @@ claude:
 		t.Fatalf("system_prompt = %q", cfg.Claude.SystemPrompt)
 	}
 }
+
+func TestProvisioningDefaults(t *testing.T) {
+	cfg := Defaults()
+	if cfg.Provisioning.LegacyClaudeDir == nil {
+		t.Fatal("LegacyClaudeDir should be non-nil in defaults")
+	}
+	if !*cfg.Provisioning.LegacyClaudeDir {
+		t.Fatal("LegacyClaudeDir should be true in defaults")
+	}
+	if !cfg.Provisioning.IsLegacy() {
+		t.Fatal("IsLegacy() should be true in defaults")
+	}
+}
+
+func TestIsLegacyNilPointer(t *testing.T) {
+	p := ProvisioningConfig{}
+	if !p.IsLegacy() {
+		t.Fatal("IsLegacy() should be true when LegacyClaudeDir is nil")
+	}
+}
+
+func TestIsLegacyExplicitFalse(t *testing.T) {
+	f := false
+	p := ProvisioningConfig{LegacyClaudeDir: &f}
+	if p.IsLegacy() {
+		t.Fatal("IsLegacy() should be false when LegacyClaudeDir is explicitly false")
+	}
+}
+
+func TestLoadFromProvisioningLegacyFalse(t *testing.T) {
+	yaml := `
+provisioning:
+  legacy_claude_dir: false
+  elements: [mcp_servers]
+`
+	cfg, err := LoadFrom(strings.NewReader(yaml))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Provisioning.IsLegacy() {
+		t.Fatal("IsLegacy() should be false")
+	}
+	if len(cfg.Provisioning.Elements) != 1 || cfg.Provisioning.Elements[0] != "mcp_servers" {
+		t.Fatalf("Elements = %v", cfg.Provisioning.Elements)
+	}
+	// Other fields keep defaults
+	if cfg.Image != "claudebox-agent:latest" {
+		t.Fatalf("image should remain default, got %q", cfg.Image)
+	}
+}
+
+func TestLoadFromProvisioningNotSet(t *testing.T) {
+	cfg, err := LoadFrom(strings.NewReader(""))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !cfg.Provisioning.IsLegacy() {
+		t.Fatal("IsLegacy() should be true when provisioning not set in YAML")
+	}
+}
+
+func TestLoadFromProvisioningElementsOnly(t *testing.T) {
+	yaml := `
+provisioning:
+  elements: [mcp_servers]
+`
+	// legacy_claude_dir not in YAML → overlay pointer is nil → merge keeps default true
+	cfg, err := LoadFrom(strings.NewReader(yaml))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !cfg.Provisioning.IsLegacy() {
+		t.Fatal("IsLegacy() should be true when legacy_claude_dir not set in YAML")
+	}
+}

@@ -11,11 +11,25 @@ import (
 
 // Config holds the full claudebox configuration.
 type Config struct {
-	Image     string            `yaml:"image"`
-	Resources ResourcesConfig   `yaml:"resources"`
-	Network   NetworkConfig     `yaml:"network"`
-	Env       map[string]string `yaml:"env"`
-	Claude    ClaudeConfig      `yaml:"claude"`
+	Image        string            `yaml:"image"`
+	Resources    ResourcesConfig   `yaml:"resources"`
+	Network      NetworkConfig     `yaml:"network"`
+	Env          map[string]string `yaml:"env"`
+	Claude       ClaudeConfig      `yaml:"claude"`
+	Provisioning ProvisioningConfig `yaml:"provisioning"`
+}
+
+// ProvisioningConfig controls which context elements are provisioned into agent containers.
+type ProvisioningConfig struct {
+	// LegacyClaudeDir copies ~/.claude wholesale when true (backward-compatible default).
+	// When false, use element-level provisioners listed in Elements.
+	LegacyClaudeDir *bool    `yaml:"legacy_claude_dir"`
+	Elements        []string `yaml:"elements"`
+}
+
+// IsLegacy returns true when LegacyClaudeDir is unset or explicitly true.
+func (p ProvisioningConfig) IsLegacy() bool {
+	return p.LegacyClaudeDir == nil || *p.LegacyClaudeDir
 }
 
 type ResourcesConfig struct {
@@ -39,6 +53,7 @@ func boolPtr(b bool) *bool { return &b }
 
 // Defaults returns the default configuration.
 func Defaults() Config {
+	legacyTrue := true
 	return Config{
 		Image: "claudebox-agent:latest",
 		Resources: ResourcesConfig{
@@ -55,6 +70,9 @@ func Defaults() Config {
 			MaxTurns:         50,
 			SystemPrompt:     "",
 			IdleNotification: boolPtr(true),
+		},
+		Provisioning: ProvisioningConfig{
+			LegacyClaudeDir: &legacyTrue,
 		},
 	}
 }
@@ -132,6 +150,12 @@ func LoadFrom(r io.Reader) (Config, error) {
 	}
 	if overlay.Claude.IdleNotification != nil {
 		cfg.Claude.IdleNotification = overlay.Claude.IdleNotification
+	}
+	if overlay.Provisioning.LegacyClaudeDir != nil {
+		cfg.Provisioning.LegacyClaudeDir = overlay.Provisioning.LegacyClaudeDir
+	}
+	if overlay.Provisioning.Elements != nil {
+		cfg.Provisioning.Elements = overlay.Provisioning.Elements
 	}
 
 	return cfg, nil
