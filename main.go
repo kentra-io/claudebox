@@ -19,7 +19,10 @@ Usage:
   cb list             List all claudebox containers
   cb destroy [name]   Remove a container (default: current project)
   cb build            Build proxy and agent Docker images
-  cb worktree create <branch>  Create a git worktree
+  cb worktree create <branch>  Create a git worktree at .worktrees/<branch>
+  cb worktree ls               List all git worktrees
+  cb worktree merge <branch>   Merge worktree branch into current branch
+  cb worktree rm <branch>      Remove a worktree and delete its branch
 
 Options:
   --help, -h          Show this help message

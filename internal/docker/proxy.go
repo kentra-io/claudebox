@@ -40,22 +40,19 @@ func EnsureSocketProxy(cmd Commander, networkName string) error {
 		"-loglevel", "WARN",
 	}
 
-	_, stderr, exitCode, err := cmd.Run("docker", args...)
-	if err != nil {
-		return fmt.Errorf("proxy start failed: %w", err)
-	}
-	if exitCode != 0 {
-		return fmt.Errorf("proxy start exited %d: %s", exitCode, stderr)
+	if err := runDocker(cmd, args...); err != nil {
+		return err
 	}
 
-	// Wait for proxy to be ready
-	time.Sleep(1 * time.Second)
-
-	if !IsRunning(cmd, proxyContainerName) {
-		// Get logs for debugging
-		logs, _, _, _ := cmd.Run("docker", "logs", proxyContainerName)
-		return fmt.Errorf("socket proxy failed to start. Logs:\n%s", strings.TrimSpace(logs))
+	// Poll until the proxy is ready (up to 5s)
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		if IsRunning(cmd, proxyContainerName) {
+			return nil
+		}
+		time.Sleep(100 * time.Millisecond)
 	}
 
-	return nil
+	logs, _, _, _ := cmd.Run("docker", "logs", proxyContainerName)
+	return fmt.Errorf("socket proxy failed to start. Logs:\n%s", strings.TrimSpace(logs))
 }

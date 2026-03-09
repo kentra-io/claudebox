@@ -1,6 +1,7 @@
 package config
 
 import (
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -72,7 +73,10 @@ func Load(dir string) (Config, error) {
 
 	f, err := os.Open(path)
 	if err != nil {
-		return Defaults(), nil
+		if os.IsNotExist(err) {
+			return Defaults(), nil
+		}
+		return Defaults(), fmt.Errorf("opening config %s: %w", path, err)
 	}
 	defer f.Close()
 

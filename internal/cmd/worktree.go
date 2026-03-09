@@ -1,19 +1,37 @@
 package cmd
 
 import (
+	"bufio"
 	"fmt"
 	"os"
+	"path/filepath"
+	"strings"
 
 	"github.com/swarmhq/claudebox/internal/docker"
 )
 
-// WorktreeCommand creates a git worktree.
+// WorktreeCommand dispatches worktree subcommands.
 func WorktreeCommand(cmd docker.Commander, action, branch string) int {
-	if action != "create" {
-		fmt.Fprintf(os.Stderr, "Unknown worktree action: %s. Only \"create\" is supported.\n", action)
+	switch action {
+	case "create":
+		return worktreeCreate(cmd, branch)
+	case "ls", "list":
+		return worktreeLs(cmd)
+	case "merge":
+		return worktreeMerge(cmd, branch)
+	case "rm", "remove":
+		return worktreeRm(cmd, branch)
+	default:
+		if action == "" {
+			fmt.Fprintln(os.Stderr, "Usage: cb worktree <create|ls|merge|rm> [branch]")
+		} else {
+			fmt.Fprintf(os.Stderr, "Unknown worktree action: %s\n", action)
+		}
 		return 1
 	}
+}
 
+func worktreeCreate(cmd docker.Commander, branch string) int {
 	if branch == "" {
 		fmt.Fprintln(os.Stderr, "Usage: cb worktree create <branch>")
 		return 1
@@ -26,8 +44,8 @@ func WorktreeCommand(cmd docker.Commander, action, branch string) int {
 		return 1
 	}
 
-	root := trimOutput(stdout)
-	worktreePath := root + "/.worktrees/" + branch
+	root := strings.TrimSpace(stdout)
+	worktreePath := filepath.Join(root, ".worktrees", branch)
 
 	fmt.Printf("Creating worktree at %s on branch %s...\n", worktreePath, branch)
 
@@ -41,10 +59,85 @@ func WorktreeCommand(cmd docker.Commander, action, branch string) int {
 	return 0
 }
 
-func trimOutput(s string) string {
-	// Trim whitespace and newlines
-	for len(s) > 0 && (s[len(s)-1] == '\n' || s[len(s)-1] == '\r' || s[len(s)-1] == ' ') {
-		s = s[:len(s)-1]
+func worktreeLs(cmd docker.Commander) int {
+	if err := cmd.RunPassthrough("git", "worktree", "list"); err != nil {
+		fmt.Fprintf(os.Stderr, "Failed to list worktrees: %v\n", err)
+		return 1
 	}
-	return s
+	return 0
+}
+
+func worktreeMerge(cmd docker.Commander, branch string) int {
+	if branch == "" {
+		fmt.Fprintln(os.Stderr, "Usage: cb worktree merge <branch>")
+		return 1
+	}
+	fmt.Printf("Merging branch %s into current branch...\n", branch)
+	if err := cmd.RunPassthrough("git", "merge", branch); err != nil {
+		fmt.Fprintf(os.Stderr, "Merge failed: %v\n", err)
+		return 1
+	}
+	return 0
+}
+
+func worktreeRm(cmd docker.Commander, branch string) int {
+	if branch == "" {
+		fmt.Fprintln(os.Stderr, "Usage: cb worktree rm <branch>")
+		return 1
+	}
+
+	// Find git root
+	stdout, _, exitCode, err := cmd.Run("git", "rev-parse", "--show-toplevel")
+	if err != nil || exitCode != 0 {
+		fmt.Fprintln(os.Stderr, "Failed to find git root. Are you in a git repository?")
+		return 1
+	}
+	root := strings.TrimSpace(stdout)
+	worktreePath := filepath.Join(root, ".worktrees", branch)
+
+	// Check if branch is merged into HEAD
+	mergedOut, _, exitCode, err := cmd.Run("git", "branch", "--merged", "HEAD")
+	merged := false
+	if err == nil && exitCode == 0 {
+		for _, line := range strings.Split(mergedOut, "\n") {
+			name := strings.TrimPrefix(strings.TrimSpace(line), "* ")
+			name = strings.TrimSpace(name)
+			if name == branch {
+				merged = true
+				break
+			}
+		}
+	}
+
+	if !merged {
+		fmt.Fprintf(os.Stderr, "Branch %s has not been merged into the current branch.\n", branch)
+		fmt.Fprint(os.Stderr, "Remove anyway? [y/N]: ")
+		response, _ := bufio.NewReader(os.Stdin).ReadString('\n')
+		response = strings.TrimSpace(strings.ToLower(response))
+		if response != "y" {
+			fmt.Println("Aborted.")
+			return 0
+		}
+	}
+
+	// Remove the worktree
+	_, stderr, exitCode, err := cmd.Run("git", "worktree", "remove", worktreePath, "--force")
+	if err != nil || exitCode != 0 {
+		fmt.Fprintf(os.Stderr, "Failed to remove worktree: %s\n", stderr)
+		return 1
+	}
+
+	// Delete the branch
+	deleteFlag := "-d"
+	if !merged {
+		deleteFlag = "-D"
+	}
+	_, stderr, exitCode, err = cmd.Run("git", "branch", deleteFlag, branch)
+	if err != nil || exitCode != 0 {
+		fmt.Fprintf(os.Stderr, "Failed to delete branch: %s\n", stderr)
+		return 1
+	}
+
+	fmt.Printf("Removed worktree and branch %s.\n", branch)
+	return 0
 }

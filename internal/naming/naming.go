@@ -3,7 +3,6 @@ package naming
 import (
 	"crypto/sha256"
 	"fmt"
-	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
@@ -19,12 +18,9 @@ func ContainerName(projectPath string, worktree string) string {
 }
 
 // ComposePrefix returns the Docker Compose project name prefix.
-// Same algorithm as ContainerName.
+// Identical to ContainerName — both use the same deterministic hash.
 func ComposePrefix(projectPath string, worktree string) string {
-	if worktree == "" {
-		worktree = "main"
-	}
-	return "claudebox-" + computeHash(projectPath, worktree)
+	return ContainerName(projectPath, worktree)
 }
 
 func computeHash(projectPath, worktree string) string {
@@ -53,15 +49,8 @@ func DetectWorktreeIn(dir string) string {
 
 	gitRoot := strings.TrimSpace(string(out))
 
-	cwd := dir
-	if cwd == "" {
-		var err2 error
-		cwd, err2 = os.Getwd()
-		if err2 != nil {
-			return "main"
-		}
-	}
-
+	// filepath.Abs("") returns os.Getwd(), so this handles both the empty
+	// and non-empty dir cases correctly.
 	absDir, err := filepath.Abs(dir)
 	if err != nil {
 		return "main"

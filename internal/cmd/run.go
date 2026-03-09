@@ -23,22 +23,36 @@ func RunCommand(cmd docker.Commander, cfg config.Config) int {
 	name := naming.ContainerName(projectPath, worktree)
 	prefix := naming.ComposePrefix(projectPath, worktree)
 
-	// 1. Ensure infrastructure
-	if err := docker.EnsureImage(cmd, cfg.Image); err != nil {
-		fmt.Fprintf(os.Stderr, "%v\n", err)
+	// 1. Ensure infrastructure.
+	// EnsureImage, EnsureNetwork, and the agent IsRunning check are all
+	// independent — run them in parallel to save ~2 serial docker round-trips.
+	type ensureResult struct{ err error }
+	imgCh := make(chan ensureResult, 1)
+	netCh := make(chan ensureResult, 1)
+
+	go func() { imgCh <- ensureResult{docker.EnsureImage(cmd, cfg.Image)} }()
+	go func() { netCh <- ensureResult{docker.EnsureNetwork(cmd, networkName)} }()
+
+	agentRunning := docker.IsRunning(cmd, name)
+
+	if r := <-imgCh; r.err != nil {
+		fmt.Fprintf(os.Stderr, "%v\n", r.err)
 		return 1
 	}
-	if err := docker.EnsureNetwork(cmd, networkName); err != nil {
-		fmt.Fprintf(os.Stderr, "failed to ensure network: %v\n", err)
+	if r := <-netCh; r.err != nil {
+		fmt.Fprintf(os.Stderr, "failed to ensure network: %v\n", r.err)
 		return 1
 	}
+
+	// EnsureSocketProxy may need to create the proxy container on the network,
+	// so it runs after EnsureNetwork completes.
 	if err := docker.EnsureSocketProxy(cmd, networkName); err != nil {
 		fmt.Fprintf(os.Stderr, "failed to start socket proxy: %v\n", err)
 		return 1
 	}
 
 	// 2. Create/reuse container
-	if !docker.IsRunning(cmd, name) {
+	if !agentRunning {
 		err := docker.CreateContainer(cmd, docker.ContainerOpts{
 			Name:          name,
 			ImageName:     cfg.Image,

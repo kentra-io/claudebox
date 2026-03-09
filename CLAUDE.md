@@ -1,0 +1,75 @@
+# CLAUDE.md
+
+This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
+
+## Commands
+
+```bash
+make build          # Build ./cb binary
+make test           # Unit tests (go test ./...)
+make images         # Build Docker images (runs ./cb build)
+make install        # Install to GOPATH/bin
+
+# Run a single test
+go test -run TestName ./internal/...
+
+# E2E tests
+make test-e2e-short # Without Claude API calls (requires Docker)
+make test-e2e       # Full (requires Docker + Claude auth)
+```
+
+## Architecture
+
+Three independent build targets with separate `go.mod` files:
+- **Root** (`github.com/swarmhq/claudebox`): the `cb` CLI binary, single dep `gopkg.in/yaml.v3`
+- **`proxy/`**: fork of wollomatic/socket-proxy, compiled inside Docker (not locally)
+- **`test/e2e/`**: E2E test suite
+
+### CLI dispatch flow
+
+`main.go` parses args → dispatches to `internal/cmd/*.go` → all Docker/OS calls go through `docker.Commander` interface → `RealCommander` (production) or `MockCommander` (tests).
+
+### `cb run` orchestration (`internal/cmd/run.go`)
+
+1. `EnsureImage` + `EnsureNetwork` run in parallel goroutines
+2. `EnsureSocketProxy` runs after network is ready (proxy joins the network)
+3. `CreateContainer` if not already running → `CopyClaudeDir` → `ProvisionKeychainCredentials`
+4. `docker exec -it <name> claude --dangerously-skip-permissions`
+
+### Commander interface (`internal/docker/client.go`)
+
+All external commands go through `Commander`. Non-zero exit codes are **not** errors — `Run` returns `(stdout, stderr, exitCode, err)` where `err` is only set on exec failure. `MockCommander` returns results from `Results []MockResult` sequentially by index.
+
+### Socket proxy (`proxy/` → `claudebox-socket-proxy:latest`)
+
+Sits between agent containers and the host Docker socket. Custom flags beyond the upstream fork:
+- `-rewritecontainernames`: rewrites container names in requests so agents use their `COMPOSE_PROJECT_NAME` prefix
+- `-worktreevisibility`: filters `docker ps` responses to show only containers in the same worktree
+- `-droppublishports`: strips port bindings from `docker run` requests
+
+The exact regex strings in `EnsureSocketProxy` (`internal/docker/proxy.go`) are load-bearing — changes break allowed Docker API paths.
+
+### Container naming (`internal/naming/naming.go`)
+
+`claudebox-<sha256(projectPath:worktree)[:12]>` — deterministic. Worktree is detected via `git rev-parse --show-toplevel`; if cwd == git root, worktree is `"main"`, otherwise it's `filepath.Base(cwd)`. Worktrees are created at `<git-root>/.worktrees/<branch>`.
+
+### Config (`internal/config/config.go`)
+
+`claudebox.yaml` is found by walking up from cwd. `LoadFrom` overlays parsed YAML onto `Defaults()` — zero values in the overlay are ignored (fields default to hardcoded values, not zero).
+
+### Credentials (`internal/docker/credentials.go`)
+
+**macOS-only**: uses `security find-generic-password` to extract from Keychain. Validates JSON structure (must have `claudeAiOauth.accessToken`), then pipes into container via `docker exec -i`. Non-macOS hosts will fail at credential provisioning.
+
+### Container labels
+
+All agent containers get: `claudebox.managed=true`, `claudebox.project-path`, `claudebox.compose-prefix`, `claudebox.worktree`. The proxy uses these for worktree isolation filtering.
+
+### Key env vars injected into agent containers
+
+| Var | Value |
+|-----|-------|
+| `DOCKER_HOST` | `tcp://claudebox-socket-proxy:2375` |
+| `COMPOSE_PROJECT_NAME` | `<compose-prefix>` |
+| `CLAUDEBOX_CONTAINER_NAME` | `<container-name>` |
+| `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC` | `1` |

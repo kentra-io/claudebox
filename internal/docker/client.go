@@ -22,41 +22,31 @@ type Commander interface {
 // RealCommander shells out to os/exec.
 type RealCommander struct{}
 
-func (c *RealCommander) Run(name string, args ...string) (string, string, int, error) {
-	cmd := exec.Command(name, args...)
+// execCapture runs cmd, captures stdout/stderr, and returns (stdout, stderr, exitCode, err).
+// A non-zero exit code is not treated as an error; only exec failures are returned as err.
+func execCapture(cmd *exec.Cmd) (string, string, int, error) {
 	var outBuf, errBuf bytes.Buffer
 	cmd.Stdout = &outBuf
 	cmd.Stderr = &errBuf
 
 	err := cmd.Run()
-	exitCode := 0
 	if err != nil {
 		if exitErr, ok := err.(*exec.ExitError); ok {
-			exitCode = exitErr.ExitCode()
-		} else {
-			return outBuf.String(), errBuf.String(), 1, err
+			return outBuf.String(), errBuf.String(), exitErr.ExitCode(), nil
 		}
+		return outBuf.String(), errBuf.String(), 1, err
 	}
-	return outBuf.String(), errBuf.String(), exitCode, nil
+	return outBuf.String(), errBuf.String(), 0, nil
+}
+
+func (c *RealCommander) Run(name string, args ...string) (string, string, int, error) {
+	return execCapture(exec.Command(name, args...))
 }
 
 func (c *RealCommander) RunWithInput(name string, input string, args ...string) (string, string, int, error) {
 	cmd := exec.Command(name, args...)
 	cmd.Stdin = strings.NewReader(input)
-	var outBuf, errBuf bytes.Buffer
-	cmd.Stdout = &outBuf
-	cmd.Stderr = &errBuf
-
-	err := cmd.Run()
-	exitCode := 0
-	if err != nil {
-		if exitErr, ok := err.(*exec.ExitError); ok {
-			exitCode = exitErr.ExitCode()
-		} else {
-			return outBuf.String(), errBuf.String(), 1, err
-		}
-	}
-	return outBuf.String(), errBuf.String(), exitCode, nil
+	return execCapture(cmd)
 }
 
 func (c *RealCommander) RunPassthrough(name string, args ...string) error {
