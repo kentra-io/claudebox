@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"strings"
+	"sync"
 )
 
 // Commander abstracts command execution for testability.
@@ -84,6 +85,7 @@ type MockCall struct {
 type MockCommander struct {
 	Calls   []MockCall
 	Results []MockResult
+	mu      sync.Mutex
 	idx     int
 }
 
@@ -104,26 +106,29 @@ func (m *MockCommander) next() MockResult {
 	return r
 }
 
+func (m *MockCommander) record(call MockCall) MockResult {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.Calls = append(m.Calls, call)
+	return m.next()
+}
+
 func (m *MockCommander) Run(name string, args ...string) (string, string, int, error) {
-	m.Calls = append(m.Calls, MockCall{Name: name, Args: args})
-	r := m.next()
+	r := m.record(MockCall{Name: name, Args: args})
 	return r.Stdout, r.Stderr, r.ExitCode, r.Err
 }
 
 func (m *MockCommander) RunWithInput(name string, input string, args ...string) (string, string, int, error) {
-	m.Calls = append(m.Calls, MockCall{Name: name, Args: args, Input: input})
-	r := m.next()
+	r := m.record(MockCall{Name: name, Args: args, Input: input})
 	return r.Stdout, r.Stderr, r.ExitCode, r.Err
 }
 
 func (m *MockCommander) RunPassthrough(name string, args ...string) error {
-	m.Calls = append(m.Calls, MockCall{Name: name, Args: args})
-	r := m.next()
+	r := m.record(MockCall{Name: name, Args: args})
 	return r.Err
 }
 
 func (m *MockCommander) RunInteractive(name string, args ...string) int {
-	m.Calls = append(m.Calls, MockCall{Name: name, Args: args})
-	r := m.next()
+	r := m.record(MockCall{Name: name, Args: args})
 	return r.ExitCode
 }

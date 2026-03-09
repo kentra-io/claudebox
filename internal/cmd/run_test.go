@@ -26,14 +26,20 @@ func init() {
 func TestRunCommandCallOrder(t *testing.T) {
 	mock := &docker.MockCommander{
 		Results: []docker.MockResult{
-			{ExitCode: 0},                    // ensureImage (docker image inspect)
-			{ExitCode: 0},                    // ensureNetwork (docker network inspect)
-			{Stdout: "true\n", ExitCode: 0},  // ensureProxy (docker inspect → running)
-			{Stdout: "false\n", ExitCode: 1}, // isRunning → not running
-			{ExitCode: 0},                    // docker create
-			{ExitCode: 0},                    // docker start
-			{ExitCode: 0},                    // copyClaudeDir (tar | docker exec)
-			{ExitCode: 0},                    // idle notification hook (docker exec sh -c)
+			// Results 0-2 are consumed concurrently (any order) by:
+			// ensureImage, ensureNetwork, and agent isRunning.
+			// All return exitCode 0 with empty stdout so isRunning → false
+			// (stdout != "true") while ensureImage/ensureNetwork succeed.
+			{ExitCode: 0}, // concurrent: ensureImage / ensureNetwork / isRunning
+			{ExitCode: 0}, // concurrent: ensureImage / ensureNetwork / isRunning
+			{ExitCode: 0}, // concurrent: ensureImage / ensureNetwork / isRunning
+			// Sequential from here:
+			{Stdout: "true\n", ExitCode: 0}, // ensureProxy (docker inspect → running)
+			{ExitCode: 0},                   // docker create
+			{ExitCode: 0},                   // docker start
+			{ExitCode: 0},                   // copyClaudeDir (tar | docker exec)
+			{ExitCode: 0},                   // copyClaudeDir (sed settings.json rewrite)
+			{ExitCode: 0},                   // idle notification hook (docker exec sh -c)
 			{Stdout: `{"claudeAiOauth":{"accessToken":"tok"}}`, ExitCode: 0}, // security
 			{ExitCode: 0}, // docker exec credentials
 			{ExitCode: 0}, // docker exec .claude.json
@@ -71,10 +77,15 @@ func TestRunCommandCallOrder(t *testing.T) {
 func TestRunCommandReusesRunningContainer(t *testing.T) {
 	mock := &docker.MockCommander{
 		Results: []docker.MockResult{
-			{ExitCode: 0},                   // ensureImage
-			{ExitCode: 0},                   // ensureNetwork
+			// Results 0-2 are consumed concurrently (any order) by:
+			// ensureImage, ensureNetwork, and agent isRunning.
+			// All return "true" + exitCode 0 so isRunning → true (reuse).
+			// ensureImage/ensureNetwork only check exitCode.
+			{Stdout: "true\n", ExitCode: 0}, // concurrent: ensureImage / ensureNetwork / isRunning
+			{Stdout: "true\n", ExitCode: 0}, // concurrent: ensureImage / ensureNetwork / isRunning
+			{Stdout: "true\n", ExitCode: 0}, // concurrent: ensureImage / ensureNetwork / isRunning
+			// Sequential from here:
 			{Stdout: "true\n", ExitCode: 0}, // ensureProxy → running
-			{Stdout: "true\n", ExitCode: 0}, // isRunning → yes
 			{ExitCode: 0},                   // docker exec -it claude
 		},
 	}
