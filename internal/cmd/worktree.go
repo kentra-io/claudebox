@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/swarmhq/claudebox/internal/config"
 	"github.com/swarmhq/claudebox/internal/docker"
 )
 
@@ -56,7 +57,19 @@ func worktreeCreate(cmd docker.Commander, branch string) int {
 	}
 
 	fmt.Printf("Worktree created: %s\n", worktreePath)
-	return 0
+
+	if err := os.Chdir(worktreePath); err != nil {
+		fmt.Fprintf(os.Stderr, "Failed to enter worktree: %v\n", err)
+		return 1
+	}
+
+	cfg, err := config.Load("")
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "warning: config load: %v\n", err)
+		cfg = config.Defaults()
+	}
+
+	return RunCommand(cmd, cfg)
 }
 
 func worktreeLs(cmd docker.Commander) int {

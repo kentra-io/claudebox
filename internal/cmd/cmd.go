@@ -17,3 +17,17 @@ func currentContainerName() (string, error) {
 	worktree := naming.DetectWorktree()
 	return naming.ContainerName(projectPath, worktree), nil
 }
+
+// termEnvArgs returns docker exec "-e" flags that forward the host's terminal
+// environment into the container. TERM_PROGRAM and LC_TERMINAL are critical —
+// Claude Code (via Ink) checks these to detect the terminal emulator and enable
+// the Kitty keyboard protocol, which is required for Ctrl+Enter / Shift+Enter.
+func termEnvArgs() []string {
+	var args []string
+	for _, key := range []string{"TERM", "COLORTERM", "TERM_PROGRAM", "LC_TERMINAL"} {
+		if v := os.Getenv(key); v != "" {
+			args = append(args, "-e", key+"="+v)
+		}
+	}
+	return args
+}

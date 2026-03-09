@@ -18,3 +18,4 @@ claude:
   model: sonnet
   max_turns: 50
   system_prompt: ""               # Prepended to default system prompt
+  idle_notification: true         # Ring terminal bell when Claude finishes a task

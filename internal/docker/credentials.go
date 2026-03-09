@@ -112,6 +112,23 @@ func (p *MCPProvisioner) Provision(name string) error {
 	return nil
 }
 
+// InjectIdleNotificationHook installs a Claude Code Stop hook inside the container
+// that writes a terminal bell (\a) to /dev/tty when Claude finishes a task.
+func InjectIdleNotificationHook(cmd Commander, containerName string) error {
+	script := `s=/home/agent/.claude/settings.json
+mkdir -p /home/agent/.claude
+[ -f "$s" ] || echo '{}' > "$s"
+jq '.hooks.Stop = (.hooks.Stop // []) + [{"matcher":"","hooks":[{"type":"command","command":"printf \"\\a\" > /dev/tty"}]}]' "$s" > /tmp/.cb_s && mv /tmp/.cb_s "$s"`
+	_, stderr, exitCode, err := cmd.Run("docker", "exec", containerName, "sh", "-c", script)
+	if err != nil {
+		return fmt.Errorf("inject idle notification hook: %w", err)
+	}
+	if exitCode != 0 {
+		return fmt.Errorf("inject idle notification hook exited %d: %s", exitCode, stderr)
+	}
+	return nil
+}
+
 // ProvisionKeychainCredentials extracts credentials from macOS Keychain
 // and writes them into the container.
 func ProvisionKeychainCredentials(cmd Commander, containerName string) error {

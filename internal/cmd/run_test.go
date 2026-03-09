@@ -10,19 +10,40 @@ import (
 	"github.com/swarmhq/claudebox/internal/docker"
 )
 
+func init() {
+	// Ensure terminal env vars are set so termEnvArgs() produces predictable output.
+	// t.Setenv can't be used here since the goroutines in RunCommand race with test cleanup.
+	// These are harmless process-wide values that don't affect other tests.
+	for k, v := range map[string]string{
+		"TERM":         "xterm-256color",
+		"TERM_PROGRAM": "iTerm2.app",
+	} {
+		if os.Getenv(k) == "" {
+			os.Setenv(k, v)
+		}
+	}
+}
+
 func TestRunCommandCallOrder(t *testing.T) {
 	mock := &docker.MockCommander{
 		Results: []docker.MockResult{
-			{ExitCode: 0},                    // ensureImage (docker image inspect)
-			{ExitCode: 0},                    // ensureNetwork (docker network inspect)
-			{Stdout: "true\n", ExitCode: 0},  // ensureProxy (docker inspect → running)
-			{Stdout: "false\n", ExitCode: 1}, // isRunning → not running
-			{ExitCode: 0},                    // docker create
-			{ExitCode: 0},                    // docker start
-			{ExitCode: 0},                    // copyClaudeDir (tar | docker exec)
+			// Results 0-2 are consumed concurrently (any order) by:
+			// ensureImage, ensureNetwork, and agent isRunning.
+			// All return exitCode 0 with empty stdout so isRunning → false
+			// (stdout != "true") while ensureImage/ensureNetwork succeed.
+			{ExitCode: 0}, // concurrent: ensureImage / ensureNetwork / isRunning
+			{ExitCode: 0}, // concurrent: ensureImage / ensureNetwork / isRunning
+			{ExitCode: 0}, // concurrent: ensureImage / ensureNetwork / isRunning
+			// Sequential from here:
+			{Stdout: "true\n", ExitCode: 0}, // ensureProxy (docker inspect → running)
+			{ExitCode: 0},                   // docker create
+			{ExitCode: 0},                   // docker start
+			{ExitCode: 0},                   // copyClaudeDir (tar | docker exec)
+			{ExitCode: 0},                   // copyClaudeDir (sed settings.json rewrite)
 			{Stdout: `{"claudeAiOauth":{"accessToken":"tok"}}`, ExitCode: 0}, // security
 			{ExitCode: 0}, // docker exec credentials
 			{ExitCode: 0}, // docker exec .claude.json
+			{ExitCode: 0}, // idle notification hook (docker exec sh -c)
 			{ExitCode: 0}, // docker exec -it claude (interactive)
 		},
 	}
@@ -45,15 +66,27 @@ func TestRunCommandCallOrder(t *testing.T) {
 	if !strings.Contains(args, "--max-turns 50") {
 		t.Fatalf("should pass max-turns: %s", args)
 	}
+	// Verify terminal env vars are forwarded for Kitty keyboard protocol support
+	if !strings.Contains(args, "-e TERM=") {
+		t.Fatalf("should forward TERM env var: %s", args)
+	}
+	if !strings.Contains(args, "-e TERM_PROGRAM=") {
+		t.Fatalf("should forward TERM_PROGRAM env var: %s", args)
+	}
 }
 
 func TestRunCommandReusesRunningContainer(t *testing.T) {
 	mock := &docker.MockCommander{
 		Results: []docker.MockResult{
-			{ExitCode: 0},                   // ensureImage
-			{ExitCode: 0},                   // ensureNetwork
+			// Results 0-2 are consumed concurrently (any order) by:
+			// ensureImage, ensureNetwork, and agent isRunning.
+			// All return "true" + exitCode 0 so isRunning → true (reuse).
+			// ensureImage/ensureNetwork only check exitCode.
+			{Stdout: "true\n", ExitCode: 0}, // concurrent: ensureImage / ensureNetwork / isRunning
+			{Stdout: "true\n", ExitCode: 0}, // concurrent: ensureImage / ensureNetwork / isRunning
+			{Stdout: "true\n", ExitCode: 0}, // concurrent: ensureImage / ensureNetwork / isRunning
+			// Sequential from here:
 			{Stdout: "true\n", ExitCode: 0}, // ensureProxy → running
-			{Stdout: "true\n", ExitCode: 0}, // isRunning → yes
 			{ExitCode: 0},                   // docker exec -it claude
 		},
 	}

@@ -72,10 +72,16 @@ func RunCommand(cmd docker.Commander, cfg config.Config) int {
 			fmt.Fprintf(os.Stderr, "%v\n", err)
 			return 1
 		}
+		if cfg.Claude.IdleNotification == nil || *cfg.Claude.IdleNotification {
+			if err := docker.InjectIdleNotificationHook(cmd, name); err != nil {
+				fmt.Fprintf(os.Stderr, "warning: idle notification hook: %v\n", err)
+			}
+		}
 	}
 
 	// 3. Start claude session
-	claudeArgs := []string{"exec", "-it", name, "claude", "--dangerously-skip-permissions"}
+	claudeArgs := append([]string{"exec", "-it"}, termEnvArgs()...)
+	claudeArgs = append(claudeArgs, name, "claude", "--dangerously-skip-permissions")
 	if cfg.Claude.Model != "" {
 		claudeArgs = append(claudeArgs, "--model", cfg.Claude.Model)
 	}
