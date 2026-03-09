@@ -6,7 +6,7 @@ build:
 
 # Run unit tests
 test:
-	go test ./...
+	mkdir -p $(HOME)/tmp && GOTMPDIR=$(HOME)/tmp go test ./...
 
 # Run E2E tests (requires Docker + Claude auth)
 test-e2e:

@@ -7,7 +7,38 @@ import (
 	"testing"
 
 	"github.com/swarmhq/claudebox/internal/docker"
+	"github.com/swarmhq/claudebox/internal/naming"
 )
+
+func TestBuildProjectImageCommand(t *testing.T) {
+	tmp := t.TempDir()
+	claudeboxDir := filepath.Join(tmp, ".claudebox")
+	os.MkdirAll(claudeboxDir, 0o755)
+	os.WriteFile(filepath.Join(claudeboxDir, "Dockerfile"), []byte("FROM claudebox-agent:latest"), 0o644)
+
+	mock := &docker.MockCommander{
+		Results: []docker.MockResult{
+			{ExitCode: 0}, // docker build
+		},
+	}
+
+	exitCode := BuildProjectImageCommand(mock, tmp)
+	if exitCode != 0 {
+		t.Fatalf("expected exit 0, got %d", exitCode)
+	}
+	if len(mock.Calls) != 1 {
+		t.Fatalf("expected 1 build call, got %d", len(mock.Calls))
+	}
+
+	args := strings.Join(mock.Calls[0].Args, " ")
+	expectedImage := naming.ProjectImageName(tmp)
+	if !strings.Contains(args, expectedImage) {
+		t.Fatalf("build call should use project image %q: %s", expectedImage, args)
+	}
+	if !strings.Contains(args, filepath.Join(claudeboxDir, "Dockerfile")) {
+		t.Fatalf("build call should use .claudebox/Dockerfile: %s", args)
+	}
+}
 
 func TestBuildCommandPaths(t *testing.T) {
 	// Create temp dirs with Dockerfiles

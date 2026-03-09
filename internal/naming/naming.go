@@ -59,6 +59,14 @@ func DetectWorktreeIn(dir string) string {
 	return detectFromPaths(gitRoot, absDir)
 }
 
+// ProjectImageName returns the deterministic Docker image name for a project.
+// Format: claudebox-project-<sha256(projectPath)[:12]>:latest
+// All worktrees of a project share the same image.
+func ProjectImageName(projectPath string) string {
+	h := sha256.Sum256([]byte(projectPath))
+	return "claudebox-project-" + fmt.Sprintf("%x", h)[:12] + ":latest"
+}
+
 func detectFromPaths(gitRoot, cwd string) string {
 	if cwd == gitRoot {
 		return "main"

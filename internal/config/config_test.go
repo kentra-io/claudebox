@@ -1,9 +1,124 @@
 package config
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
+
+func TestFindConfigFilePrefersClaudeboxDir(t *testing.T) {
+	tmp := t.TempDir()
+	claudeboxDir := filepath.Join(tmp, ".claudebox")
+	os.MkdirAll(claudeboxDir, 0o755)
+	os.WriteFile(filepath.Join(claudeboxDir, "config.yaml"), []byte("image: project-image:latest"), 0o644)
+	os.WriteFile(filepath.Join(tmp, "claudebox.yaml"), []byte("image: root-image:latest"), 0o644)
+
+	got := findConfigFile(tmp)
+	if got != filepath.Join(claudeboxDir, "config.yaml") {
+		t.Fatalf("expected .claudebox/config.yaml, got %q", got)
+	}
+}
+
+func TestFindConfigFileFallsBackToClaudeboxYaml(t *testing.T) {
+	tmp := t.TempDir()
+	os.WriteFile(filepath.Join(tmp, "claudebox.yaml"), []byte("image: root-image:latest"), 0o644)
+
+	got := findConfigFile(tmp)
+	if got != filepath.Join(tmp, "claudebox.yaml") {
+		t.Fatalf("expected claudebox.yaml, got %q", got)
+	}
+}
+
+func TestFindConfigFileWalksUp(t *testing.T) {
+	tmp := t.TempDir()
+	subdir := filepath.Join(tmp, "sub", "dir")
+	os.MkdirAll(subdir, 0o755)
+	os.WriteFile(filepath.Join(tmp, "claudebox.yaml"), []byte("image: root-image:latest"), 0o644)
+
+	got := findConfigFile(subdir)
+	if got != filepath.Join(tmp, "claudebox.yaml") {
+		t.Fatalf("expected to find claudebox.yaml in parent, got %q", got)
+	}
+}
+
+func TestFindConfigFileNotFound(t *testing.T) {
+	tmp := t.TempDir()
+	got := findConfigFile(tmp)
+	if got != "" {
+		t.Fatalf("expected empty string when no config found, got %q", got)
+	}
+}
+
+func TestFindClaudeboxDir(t *testing.T) {
+	tmp := t.TempDir()
+	subdir := filepath.Join(tmp, "sub", "dir")
+	os.MkdirAll(subdir, 0o755)
+	os.MkdirAll(filepath.Join(tmp, ".claudebox"), 0o755)
+
+	projectRoot, found := FindClaudeboxDir(subdir)
+	if !found {
+		t.Fatal("expected to find .claudebox dir")
+	}
+	if projectRoot != tmp {
+		t.Fatalf("expected project root %q, got %q", tmp, projectRoot)
+	}
+}
+
+func TestFindClaudeboxDirAtSameLevel(t *testing.T) {
+	tmp := t.TempDir()
+	os.MkdirAll(filepath.Join(tmp, ".claudebox"), 0o755)
+
+	projectRoot, found := FindClaudeboxDir(tmp)
+	if !found {
+		t.Fatal("expected to find .claudebox dir at same level")
+	}
+	if projectRoot != tmp {
+		t.Fatalf("expected project root %q, got %q", tmp, projectRoot)
+	}
+}
+
+func TestFindClaudeboxDirNotFound(t *testing.T) {
+	tmp := t.TempDir()
+	_, found := FindClaudeboxDir(tmp)
+	if found {
+		t.Fatal("expected not to find .claudebox dir")
+	}
+}
+
+func TestFindClaudeboxDirIgnoresFile(t *testing.T) {
+	tmp := t.TempDir()
+	// Write a file named .claudebox (not a directory) — should not match
+	os.WriteFile(filepath.Join(tmp, ".claudebox"), []byte("not a dir"), 0o644)
+
+	_, found := FindClaudeboxDir(tmp)
+	if found {
+		t.Fatal("expected not to find .claudebox when it is a file, not a dir")
+	}
+}
+
+// Ensure LoadFrom still works correctly with .claudebox/config.yaml content
+func TestLoadFromClaudeboxDirConfig(t *testing.T) {
+	yaml := `
+claude:
+  model: opus
+  max_turns: 100
+`
+	cfg, err := LoadFrom(strings.NewReader(yaml))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Claude.Model != "opus" {
+		t.Fatalf("model = %q", cfg.Claude.Model)
+	}
+	if cfg.Claude.MaxTurns != 100 {
+		t.Fatalf("max_turns = %d", cfg.Claude.MaxTurns)
+	}
+	// Defaults preserved
+	if cfg.Image != "claudebox-agent:latest" {
+		t.Fatalf("image should remain default, got %q", cfg.Image)
+	}
+}
 
 func TestDefaults(t *testing.T) {
 	cfg := Defaults()

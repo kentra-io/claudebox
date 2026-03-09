@@ -75,6 +75,12 @@ func run(args []string) int {
 		return cmd.DestroyCommand(realCmd(), target)
 
 	case "build":
+		if projectRoot, found := config.FindClaudeboxDir(""); found {
+			dockerfile := filepath.Join(projectRoot, ".claudebox", "Dockerfile")
+			if _, err := os.Stat(dockerfile); err == nil {
+				return cmd.BuildProjectImageCommand(realCmd(), projectRoot)
+			}
+		}
 		root := findClaudeboxRoot()
 		return cmd.BuildCommand(realCmd(), root)
 
