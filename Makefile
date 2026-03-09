@@ -7,7 +7,7 @@ build: ## Build the cb binary
 	go build -o cb .
 
 test: ## Run unit tests
-	go test ./...
+	GOTMPDIR=$(CURDIR)/.tmp go test ./...
 
 test-e2e: ## Run E2E tests (requires Docker + Claude auth)
 	cd test/e2e && go test -v -count=1
@@ -24,5 +24,6 @@ install: ## Install to GOPATH/bin
 clean: ## Remove build artifacts
 	rm -f cb
 	rm -f /tmp/cb-e2e-test
+	rm -rf .tmp
 
 .DEFAULT_GOAL := help
