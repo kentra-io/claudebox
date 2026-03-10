@@ -2,12 +2,14 @@ package e2e
 
 import (
 	"bytes"
+	"context"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 var cbPath string
@@ -80,13 +82,25 @@ func cb(args ...string) (stdout, stderr string, exitCode int) {
 }
 
 // dockerCmd runs a docker command and returns stdout and any error.
+// An optional timeout can be provided; defaults to 30s.
 func dockerCmd(args ...string) (string, error) {
-	cmd := exec.Command("docker", args...)
+	return dockerCmdTimeout(30*time.Second, args...)
+}
+
+// dockerCmdTimeout runs a docker command with an explicit timeout.
+func dockerCmdTimeout(timeout time.Duration, args ...string) (string, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+
+	cmd := exec.CommandContext(ctx, "docker", args...)
 	var outBuf, errBuf bytes.Buffer
 	cmd.Stdout = &outBuf
 	cmd.Stderr = &errBuf
 
 	if err := cmd.Run(); err != nil {
+		if ctx.Err() == context.DeadlineExceeded {
+			return outBuf.String(), fmt.Errorf("timed out after %s: %s", timeout, errBuf.String())
+		}
 		return outBuf.String(), fmt.Errorf("%v: %s", err, errBuf.String())
 	}
 	return strings.TrimSpace(outBuf.String()), nil

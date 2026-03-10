@@ -118,7 +118,7 @@ func InjectIdleNotificationHook(cmd Commander, containerName string) error {
 	script := `s=/home/agent/.claude/settings.json
 mkdir -p /home/agent/.claude
 [ -f "$s" ] || echo '{}' > "$s"
-jq '.hooks.Stop = (.hooks.Stop // []) + [{"matcher":"","hooks":[{"type":"command","command":"printf \"\\a\" > /dev/tty"}]}]' "$s" > /tmp/.cb_s && mv /tmp/.cb_s "$s"`
+jq '.hooks.Stop = (.hooks.Stop // []) + [{"matcher":"","hooks":[{"type":"command","command":"[ -e /dev/tty ] && printf \"\\a\" > /dev/tty || true"}]}]' "$s" > /tmp/.cb_s && mv /tmp/.cb_s "$s"`
 	_, stderr, exitCode, err := cmd.Run("docker", "exec", containerName, "sh", "-c", script)
 	if err != nil {
 		return fmt.Errorf("inject idle notification hook: %w", err)

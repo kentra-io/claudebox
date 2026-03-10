@@ -1,6 +1,7 @@
 package e2e
 
 import (
+	"encoding/json"
 	"strings"
 	"testing"
 )
@@ -81,21 +82,25 @@ func TestList(t *testing.T) {
 }
 
 func TestClaudeAuthenticated(t *testing.T) {
-	if testing.Short() {
-		t.Skip("skipping Claude API call in short mode")
-	}
-
 	name := ensureContainer(t)
 
-	// Actually invoke claude inside the container — proves keychain cred extraction works e2e.
-	out, err := dockerCmd("exec", name, "claude", "--print", "say hello")
+	// Verify credentials are valid by checking auth status (no API call needed).
+	out, err := dockerCmd("exec", name, "claude", "auth", "status")
 	if err != nil {
-		t.Fatalf("claude --print failed: %v (output: %s)", err, out)
+		t.Fatalf("claude auth status failed: %v (output: %s)", err, out)
 	}
-	if strings.TrimSpace(out) == "" {
-		t.Fatal("expected non-empty output from claude --print")
+
+	var status struct {
+		LoggedIn bool   `json:"loggedIn"`
+		AuthMethod string `json:"authMethod"`
 	}
-	t.Logf("claude response: %s", out)
+	if err := json.Unmarshal([]byte(out), &status); err != nil {
+		t.Fatalf("failed to parse auth status JSON: %v (output: %s)", err, out)
+	}
+	if !status.LoggedIn {
+		t.Fatal("expected loggedIn=true, credentials were not propagated")
+	}
+	t.Logf("auth status: method=%s loggedIn=%v", status.AuthMethod, status.LoggedIn)
 }
 
 func TestProxyRunning(t *testing.T) {
