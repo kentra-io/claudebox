@@ -11,18 +11,14 @@ import (
 	"kentra.io/claudebox/internal/naming"
 )
 
-// setTermEnvForTest sets terminal env vars needed by RunCommand's termEnvArgs().
-// Uses os.Setenv (not t.Setenv) because RunCommand launches goroutines that
-// may read these after t.Cleanup runs.
-func setTermEnvForTest() {
-	for k, v := range map[string]string{
+// testGetenv returns a getenv function for tests that provides terminal env vars
+// without touching os.Setenv.
+func testGetenv() func(string) string {
+	env := map[string]string{
 		"TERM":         "xterm-256color",
 		"TERM_PROGRAM": "iTerm2.app",
-	} {
-		if os.Getenv(k) == "" {
-			os.Setenv(k, v)
-		}
 	}
+	return func(key string) string { return env[key] }
 }
 
 // newRunCommandMock returns a MockCommander that handles the full RunCommand
@@ -66,10 +62,9 @@ func newRunCommandMock() *docker.MockCommander {
 }
 
 func TestRunCommandInvokesClaude(t *testing.T) {
-	setTermEnvForTest()
 	mock := newRunCommandMock()
 
-	exitCode := RunCommand(mock, config.Defaults())
+	exitCode := RunCommand(mock, config.Defaults(), testGetenv())
 	if exitCode != 0 {
 		t.Fatalf("expected exit 0, got %d", exitCode)
 	}
@@ -88,29 +83,27 @@ func TestRunCommandInvokesClaude(t *testing.T) {
 }
 
 func TestRunCommandForwardsTermEnv(t *testing.T) {
-	setTermEnvForTest()
 	mock := newRunCommandMock()
 
-	exitCode := RunCommand(mock, config.Defaults())
+	exitCode := RunCommand(mock, config.Defaults(), testGetenv())
 	if exitCode != 0 {
 		t.Fatalf("expected exit 0, got %d", exitCode)
 	}
 
 	lastCall := mock.Calls[len(mock.Calls)-1]
 	args := strings.Join(lastCall.Args, " ")
-	if !strings.Contains(args, "-e TERM=") {
+	if !strings.Contains(args, "-e TERM=xterm-256color") {
 		t.Fatalf("should forward TERM env var: %s", args)
 	}
-	if !strings.Contains(args, "-e TERM_PROGRAM=") {
+	if !strings.Contains(args, "-e TERM_PROGRAM=iTerm2.app") {
 		t.Fatalf("should forward TERM_PROGRAM env var: %s", args)
 	}
 }
 
 func TestRunCommandNewContainer(t *testing.T) {
-	setTermEnvForTest()
 	mock := newRunCommandMock()
 
-	exitCode := RunCommand(mock, config.Defaults())
+	exitCode := RunCommand(mock, config.Defaults(), testGetenv())
 	if exitCode != 0 {
 		t.Fatalf("expected exit 0, got %d", exitCode)
 	}
@@ -136,7 +129,6 @@ func TestRunCommandNewContainer(t *testing.T) {
 }
 
 func TestRunCommandReusesRunningContainer(t *testing.T) {
-	setTermEnvForTest()
 	mock := &docker.MockCommander{
 		Matchers: []docker.MockMatcher{
 			{Name: "docker", ArgPat: "image inspect", Result: docker.MockResult{ExitCode: 0}},
@@ -150,7 +142,7 @@ func TestRunCommandReusesRunningContainer(t *testing.T) {
 	}
 
 	cfg := config.Defaults()
-	exitCode := RunCommand(mock, cfg)
+	exitCode := RunCommand(mock, cfg, testGetenv())
 	if exitCode != 0 {
 		t.Fatalf("expected exit 0, got %d", exitCode)
 	}
@@ -165,7 +157,6 @@ func TestRunCommandReusesRunningContainer(t *testing.T) {
 }
 
 func TestRunCommandUsesProjectImage(t *testing.T) {
-	setTermEnvForTest()
 	// Create a project dir with .claudebox/Dockerfile
 	tmp := t.TempDir()
 	claudeboxDir := filepath.Join(tmp, ".claudebox")
@@ -177,25 +168,41 @@ func TestRunCommandUsesProjectImage(t *testing.T) {
 	os.Chdir(tmp)
 
 	mock := &docker.MockCommander{
+		Matchers: []docker.MockMatcher{
+			// Concurrent: EnsureImage, EnsureNetwork
+			{Name: "docker", ArgPat: "image inspect", Result: docker.MockResult{ExitCode: 0}},
+			{Name: "docker", ArgPat: "network inspect", Result: docker.MockResult{ExitCode: 0}},
+			// Proxy IsRunning → true
+			{Name: "docker", ArgPat: "claudebox-socket-proxy", Result: docker.MockResult{Stdout: "true\n", ExitCode: 0}},
+			// Credentials from Keychain
+			{Name: "security", Result: docker.MockResult{
+				Stdout: `{"claudeAiOauth":{"accessToken":"tok"}}`, ExitCode: 0,
+			}},
+		},
 		Results: []docker.MockResult{
-			{ExitCode: 0},                   // concurrent: ensureImage / ensureNetwork / isRunning
-			{ExitCode: 0},                   // concurrent: ensureImage / ensureNetwork / isRunning
-			{ExitCode: 0},                   // concurrent: ensureImage / ensureNetwork / isRunning
-			{Stdout: "true\n", ExitCode: 0}, // ensureProxy → running
-			{ExitCode: 0},                   // docker create
-			{ExitCode: 0},                   // docker start
-			{ExitCode: 0},                   // copyClaudeDir (tar | docker exec)
-			{ExitCode: 0},                   // copyClaudeDir (sed settings.json rewrite)
-			{Stdout: `{"claudeAiOauth":{"accessToken":"tok"}}`, ExitCode: 0}, // security
-			{ExitCode: 0}, // docker exec credentials
-			{ExitCode: 0}, // docker exec .claude.json
-			{ExitCode: 0}, // idle notification hook
-			{ExitCode: 0}, // docker exec -it claude
+			// Agent IsRunning → false
+			{Stdout: "false\n", ExitCode: 0},
+			// docker create
+			{ExitCode: 0},
+			// docker start
+			{ExitCode: 0},
+			// copyClaudeDir (tar | docker exec)
+			{ExitCode: 0},
+			// copyClaudeDir (sed settings.json rewrite)
+			{ExitCode: 0},
+			// docker exec credentials
+			{ExitCode: 0},
+			// docker exec .claude.json
+			{ExitCode: 0},
+			// idle notification hook
+			{ExitCode: 0},
+			// docker exec -it claude (interactive)
+			{ExitCode: 0},
 		},
 	}
 
 	cfg := config.Defaults()
-	exitCode := RunCommand(mock, cfg)
+	exitCode := RunCommand(mock, cfg, testGetenv())
 	if exitCode != 0 {
 		t.Fatalf("expected exit 0, got %d", exitCode)
 	}
@@ -222,7 +229,6 @@ func TestRunCommandUsesProjectImage(t *testing.T) {
 }
 
 func TestRunCommandImageFail(t *testing.T) {
-	setTermEnvForTest()
 	mock := &docker.MockCommander{
 		Matchers: []docker.MockMatcher{
 			// EnsureImage fails (image not found)
@@ -234,14 +240,13 @@ func TestRunCommandImageFail(t *testing.T) {
 		},
 	}
 
-	exitCode := RunCommand(mock, config.Defaults())
+	exitCode := RunCommand(mock, config.Defaults(), testGetenv())
 	if exitCode != 1 {
 		t.Fatalf("expected exit 1 for image failure, got %d", exitCode)
 	}
 }
 
 func TestRunCommandNetworkFail(t *testing.T) {
-	setTermEnvForTest()
 	mock := &docker.MockCommander{
 		Matchers: []docker.MockMatcher{
 			// EnsureImage succeeds
@@ -254,14 +259,13 @@ func TestRunCommandNetworkFail(t *testing.T) {
 		},
 	}
 
-	exitCode := RunCommand(mock, config.Defaults())
+	exitCode := RunCommand(mock, config.Defaults(), testGetenv())
 	if exitCode != 1 {
 		t.Fatalf("expected exit 1 for network failure, got %d", exitCode)
 	}
 }
 
 func TestRunCommandProxyFail(t *testing.T) {
-	setTermEnvForTest()
 	mock := &docker.MockCommander{
 		Matchers: []docker.MockMatcher{
 			// EnsureImage succeeds
@@ -277,14 +281,13 @@ func TestRunCommandProxyFail(t *testing.T) {
 		},
 	}
 
-	exitCode := RunCommand(mock, config.Defaults())
+	exitCode := RunCommand(mock, config.Defaults(), testGetenv())
 	if exitCode != 1 {
 		t.Fatalf("expected exit 1 for proxy failure, got %d", exitCode)
 	}
 }
 
 func TestRunCommandCreateFail(t *testing.T) {
-	setTermEnvForTest()
 	mock := &docker.MockCommander{
 		Matchers: []docker.MockMatcher{
 			// EnsureImage succeeds
@@ -302,7 +305,7 @@ func TestRunCommandCreateFail(t *testing.T) {
 		},
 	}
 
-	exitCode := RunCommand(mock, config.Defaults())
+	exitCode := RunCommand(mock, config.Defaults(), testGetenv())
 	if exitCode != 1 {
 		t.Fatalf("expected exit 1 for create failure, got %d", exitCode)
 	}

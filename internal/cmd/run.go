@@ -13,7 +13,8 @@ import (
 const networkName = "claudebox-net"
 
 // RunCommand orchestrates container creation and starts a Claude session.
-func RunCommand(cmd docker.Commander, cfg config.Config) int {
+// An optional getenv function can be passed for testing; defaults to os.Getenv.
+func RunCommand(cmd docker.Commander, cfg config.Config, getenv ...func(string) string) int {
 	// Auto-select project image if .claudebox/Dockerfile exists and image wasn't overridden.
 	if cfg.Image == config.Defaults().Image {
 		if projectRoot, found := config.FindClaudeboxDir(""); found {
@@ -92,7 +93,7 @@ func RunCommand(cmd docker.Commander, cfg config.Config) int {
 	}
 
 	// 3. Start claude session
-	claudeArgs := append([]string{"exec", "-it"}, termEnvArgs()...)
+	claudeArgs := append([]string{"exec", "-it"}, termEnvArgs(getenv...)...)
 	claudeArgs = append(claudeArgs, name, "claude", "--dangerously-skip-permissions")
 	if cfg.Claude.Model != "" {
 		claudeArgs = append(claudeArgs, "--model", cfg.Claude.Model)

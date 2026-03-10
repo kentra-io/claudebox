@@ -173,6 +173,45 @@ func TestWorktreeRmUnmergedAbort(t *testing.T) {
 	}
 }
 
+func TestWorktreeMergeNoBranch(t *testing.T) {
+	mock := &docker.MockCommander{}
+	exitCode := WorktreeCommand(mock, "merge", "")
+	if exitCode != 1 {
+		t.Fatalf("expected exit 1, got %d", exitCode)
+	}
+}
+
+func TestWorktreeMergeSuccess(t *testing.T) {
+	mock := &docker.MockCommander{
+		Results: []docker.MockResult{
+			{ExitCode: 0}, // git merge
+		},
+	}
+	exitCode := WorktreeCommand(mock, "merge", "feature")
+	if exitCode != 0 {
+		t.Fatalf("expected exit 0, got %d", exitCode)
+	}
+	if len(mock.Calls) != 1 {
+		t.Fatalf("expected 1 call, got %d", len(mock.Calls))
+	}
+	call := mock.Calls[0]
+	if call.Args[0] != "merge" || call.Args[1] != "feature" {
+		t.Fatalf("expected git merge feature, got %v", call.Args)
+	}
+}
+
+func TestWorktreeLs(t *testing.T) {
+	mock := &docker.MockCommander{
+		Results: []docker.MockResult{
+			{ExitCode: 0}, // git worktree list (passthrough)
+		},
+	}
+	exitCode := WorktreeCommand(mock, "ls", "")
+	if exitCode != 0 {
+		t.Fatalf("expected exit 0, got %d", exitCode)
+	}
+}
+
 func TestWorktreePruneGitRootFail(t *testing.T) {
 	mock := &docker.MockCommander{
 		Results: []docker.MockResult{
@@ -196,5 +235,37 @@ func TestWorktreePruneNoMerged(t *testing.T) {
 	exitCode := WorktreeCommand(mock, "prune", "")
 	if exitCode != 0 {
 		t.Fatalf("expected exit 0, got %d", exitCode)
+	}
+}
+
+func TestWorktreePruneMergedBranch(t *testing.T) {
+	porcelain := "worktree /tmp/repo\nHEAD abc\nbranch refs/heads/main\n\n" +
+		"worktree /tmp/repo/.worktrees/feature\nHEAD def\nbranch refs/heads/feature\n\n"
+
+	mock := &docker.MockCommander{
+		Results: []docker.MockResult{
+			{Stdout: "/tmp/repo\n", ExitCode: 0},       // git rev-parse
+			{Stdout: "* main\n  feature\n", ExitCode: 0}, // git branch --merged
+			{Stdout: porcelain, ExitCode: 0},            // git worktree list --porcelain
+			{ExitCode: 0},                               // git worktree remove
+			{ExitCode: 0},                               // git branch -d feature
+		},
+	}
+	exitCode := WorktreeCommand(mock, "prune", "")
+	if exitCode != 0 {
+		t.Fatalf("expected exit 0, got %d", exitCode)
+	}
+
+	// Verify worktree remove and branch delete were called
+	if len(mock.Calls) != 5 {
+		t.Fatalf("expected 5 calls, got %d", len(mock.Calls))
+	}
+	removeCall := mock.Calls[3]
+	if removeCall.Args[1] != "remove" {
+		t.Fatalf("expected worktree remove, got %v", removeCall.Args)
+	}
+	deleteCall := mock.Calls[4]
+	if deleteCall.Args[1] != "-d" || deleteCall.Args[2] != "feature" {
+		t.Fatalf("expected branch -d feature, got %v", deleteCall.Args)
 	}
 }

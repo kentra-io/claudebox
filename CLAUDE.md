@@ -24,10 +24,11 @@ make test-e2e       # Full (requires Docker + Claude auth)
 2. Every new behavior MUST have a test. Every bug fix MUST have a regression test.
 3. Tests verify **observable behavior** (return values, errors, side effects), not implementation details. A test that breaks when you refactor without changing behavior is a bad test.
 4. Mock ONLY at the `Commander` interface (the Docker/OS boundary). Do not mock internal functions.
-5. Use `MockMatcher` for concurrent calls (e.g., `RunCommand` infra setup) and sequential `Results` for deterministic call chains. Prefer matchers over positional indexing when call order is non-deterministic.
+5. Use `MockMatcher` for concurrent calls (e.g., `RunCommand` infra setup) and sequential `Results` for deterministic call chains. Prefer matchers over positional indexing when call order is non-deterministic. When a function mixes concurrent and sequential phases, use matchers for the concurrent calls and sequential `Results` for the deterministic remainder — see `newRunCommandMock()` in `run_test.go`.
 6. Use table-driven tests for multiple cases of the same function.
 7. Write one test, make it pass, then write the next. Do NOT write all tests first.
-8. Use `termEnvArgs(getenv)` with an explicit lookup function in tests instead of `os.Setenv`/`init()` hacks. The variadic `getenv` parameter defaults to `os.Getenv` in production.
+8. Pass the variadic `getenv` parameter through commands that call `termEnvArgs` (`RunCommand`, `ShellCommand`, `AttachCommand`). In tests, pass an explicit lookup function instead of using `os.Setenv`/`init()` hacks. The parameter defaults to `os.Getenv` in production.
+9. Commands that write to stdout should accept an optional `io.Writer` parameter (variadic, defaults to `os.Stdout`) so tests can capture output via `bytes.Buffer` instead of manipulating `os.Stdout` with pipes.
 
 ### Definition of Done
 - [ ] `make test` passes

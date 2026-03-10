@@ -8,7 +8,8 @@ import (
 )
 
 // ShellCommand opens an interactive bash shell in the container.
-func ShellCommand(cmd docker.Commander) int {
+// An optional getenv function can be passed for testing; defaults to os.Getenv.
+func ShellCommand(cmd docker.Commander, getenv ...func(string) string) int {
 	name, err := currentContainerName()
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "%v\n", err)
@@ -20,7 +21,7 @@ func ShellCommand(cmd docker.Commander) int {
 		return 1
 	}
 
-	args := append([]string{"exec", "-it"}, termEnvArgs()...)
+	args := append([]string{"exec", "-it"}, termEnvArgs(getenv...)...)
 	args = append(args, name, "/bin/bash")
 	return cmd.RunInteractive("docker", args...)
 }

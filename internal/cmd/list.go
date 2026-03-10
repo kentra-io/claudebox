@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"fmt"
+	"io"
 	"os"
 	"text/tabwriter"
 
@@ -9,7 +10,13 @@ import (
 )
 
 // ListCommand lists all claudebox-managed containers.
-func ListCommand(cmd docker.Commander) int {
+// An optional io.Writer can be passed for output; defaults to os.Stdout.
+func ListCommand(cmd docker.Commander, out ...io.Writer) int {
+	w := io.Writer(os.Stdout)
+	if len(out) > 0 && out[0] != nil {
+		w = out[0]
+	}
+
 	containers, err := docker.ListContainers(cmd)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "failed to list containers: %v\n", err)
@@ -17,16 +24,16 @@ func ListCommand(cmd docker.Commander) int {
 	}
 
 	if len(containers) == 0 {
-		fmt.Println("No claudebox containers found.")
+		fmt.Fprintln(w, "No claudebox containers found.")
 		return 0
 	}
 
-	w := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
-	fmt.Fprintln(w, "NAME\tSTATUS\tPROJECT\tWORKTREE")
+	tw := tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
+	fmt.Fprintln(tw, "NAME\tSTATUS\tPROJECT\tWORKTREE")
 	for _, c := range containers {
-		fmt.Fprintf(w, "%s\t%s\t%s\t%s\n", c.Name, c.Status, c.ProjectPath, c.Worktree)
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\n", c.Name, c.Status, c.ProjectPath, c.Worktree)
 	}
-	w.Flush()
+	tw.Flush()
 
 	return 0
 }

@@ -231,3 +231,53 @@ func TestListContainersEmpty(t *testing.T) {
 		t.Fatalf("expected nil, got %v", containers)
 	}
 }
+
+func TestListContainersMalformedLines(t *testing.T) {
+	mock := &MockCommander{
+		Results: []MockResult{{
+			Stdout:   "claudebox-abc\tUp 5 minutes\t/projects/foo\tmain\nmalformed-line\nclaudebox-def\tExited (0)\t/projects/bar\tfeature\n",
+			ExitCode: 0,
+		}},
+	}
+
+	containers, err := ListContainers(mock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(containers) != 2 {
+		t.Fatalf("expected 2 containers (malformed line skipped), got %d", len(containers))
+	}
+	if containers[0].Name != "claudebox-abc" {
+		t.Fatalf("first name = %q", containers[0].Name)
+	}
+	if containers[1].Name != "claudebox-def" {
+		t.Fatalf("second name = %q", containers[1].Name)
+	}
+}
+
+func TestDestroyContainer(t *testing.T) {
+	mock := &MockCommander{
+		Results: []MockResult{{ExitCode: 0}},
+	}
+	err := DestroyContainer(mock, "test-container")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(mock.Calls) != 1 {
+		t.Fatalf("expected 1 call, got %d", len(mock.Calls))
+	}
+	args := mock.Calls[0].Args
+	if args[0] != "rm" || args[1] != "-f" || args[2] != "test-container" {
+		t.Fatalf("expected docker rm -f test-container, got %v", args)
+	}
+}
+
+func TestDestroyContainerFail(t *testing.T) {
+	mock := &MockCommander{
+		Results: []MockResult{{ExitCode: 1, Stderr: "no such container"}},
+	}
+	err := DestroyContainer(mock, "missing")
+	if err == nil {
+		t.Fatal("expected error for failed destroy")
+	}
+}

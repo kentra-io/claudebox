@@ -1,7 +1,7 @@
 package cmd
 
 import (
-	"os"
+	"bytes"
 	"strings"
 	"testing"
 
@@ -15,25 +15,14 @@ func TestListCommandEmpty(t *testing.T) {
 		},
 	}
 
-	// Capture stdout
-	r, w, _ := os.Pipe()
-	origStdout := os.Stdout
-	os.Stdout = w
-
-	exitCode := ListCommand(mock)
-
-	w.Close()
-	os.Stdout = origStdout
-
-	buf := make([]byte, 1024)
-	n, _ := r.Read(buf)
-	output := string(buf[:n])
+	var buf bytes.Buffer
+	exitCode := ListCommand(mock, &buf)
 
 	if exitCode != 0 {
 		t.Fatalf("expected exit 0, got %d", exitCode)
 	}
-	if !strings.Contains(output, "No claudebox containers found") {
-		t.Fatalf("expected empty message, got %q", output)
+	if !strings.Contains(buf.String(), "No claudebox containers found") {
+		t.Fatalf("expected empty message, got %q", buf.String())
 	}
 }
 
@@ -44,23 +33,13 @@ func TestListCommandWithContainers(t *testing.T) {
 		},
 	}
 
-	// Capture stdout
-	r, w, _ := os.Pipe()
-	origStdout := os.Stdout
-	os.Stdout = w
-
-	exitCode := ListCommand(mock)
-
-	w.Close()
-	os.Stdout = origStdout
-
-	buf := make([]byte, 4096)
-	n, _ := r.Read(buf)
-	output := string(buf[:n])
+	var buf bytes.Buffer
+	exitCode := ListCommand(mock, &buf)
 
 	if exitCode != 0 {
 		t.Fatalf("expected exit 0, got %d", exitCode)
 	}
+	output := buf.String()
 	if !strings.Contains(output, "NAME") || !strings.Contains(output, "STATUS") {
 		t.Fatalf("expected table header, got %q", output)
 	}
@@ -79,7 +58,8 @@ func TestListCommandDockerFail(t *testing.T) {
 		},
 	}
 
-	exitCode := ListCommand(mock)
+	var buf bytes.Buffer
+	exitCode := ListCommand(mock, &buf)
 	if exitCode != 1 {
 		t.Fatalf("expected exit 1, got %d", exitCode)
 	}

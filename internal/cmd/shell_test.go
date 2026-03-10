@@ -8,7 +8,6 @@ import (
 )
 
 func TestShellCommandRunning(t *testing.T) {
-	setTermEnvForTest()
 	mock := &docker.MockCommander{
 		Matchers: []docker.MockMatcher{
 			{Name: "docker", ArgPat: "inspect", Result: docker.MockResult{Stdout: "true\n", ExitCode: 0}},
@@ -18,7 +17,7 @@ func TestShellCommandRunning(t *testing.T) {
 		},
 	}
 
-	exitCode := ShellCommand(mock)
+	exitCode := ShellCommand(mock, testGetenv())
 	if exitCode != 0 {
 		t.Fatalf("expected exit 0, got %d", exitCode)
 	}

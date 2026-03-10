@@ -238,6 +238,23 @@ claude:
 	}
 }
 
+func TestLoadFromIdleNotificationFalse(t *testing.T) {
+	yaml := `
+claude:
+  idle_notification: false
+`
+	cfg, err := LoadFrom(strings.NewReader(yaml))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Claude.IdleNotification == nil {
+		t.Fatal("IdleNotification should be non-nil")
+	}
+	if *cfg.Claude.IdleNotification {
+		t.Fatal("IdleNotification should be false when explicitly set")
+	}
+}
+
 func TestProvisioningDefaults(t *testing.T) {
 	cfg := Defaults()
 	if cfg.Provisioning.LegacyClaudeDir == nil {
