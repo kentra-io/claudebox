@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"os"
 	"testing"
 
 	"kentra.io/claudebox/internal/docker"
@@ -61,6 +62,62 @@ func TestBranchInMergedOutput(t *testing.T) {
 	}
 }
 
+func TestWorktreeCommandEmpty(t *testing.T) {
+	mock := &docker.MockCommander{}
+	exitCode := WorktreeCommand(mock, "", "")
+	if exitCode != 1 {
+		t.Fatalf("expected exit 1, got %d", exitCode)
+	}
+}
+
+func TestWorktreeCommandUnknown(t *testing.T) {
+	mock := &docker.MockCommander{}
+	exitCode := WorktreeCommand(mock, "bogus", "")
+	if exitCode != 1 {
+		t.Fatalf("expected exit 1, got %d", exitCode)
+	}
+}
+
+func TestWorktreeCreateNoBranch(t *testing.T) {
+	mock := &docker.MockCommander{}
+	exitCode := WorktreeCommand(mock, "create", "")
+	if exitCode != 1 {
+		t.Fatalf("expected exit 1, got %d", exitCode)
+	}
+}
+
+func TestWorktreeCreateGitFail(t *testing.T) {
+	mock := &docker.MockCommander{
+		Results: []docker.MockResult{
+			{ExitCode: 1}, // git rev-parse --show-toplevel fails
+		},
+	}
+	exitCode := WorktreeCommand(mock, "create", "feat")
+	if exitCode != 1 {
+		t.Fatalf("expected exit 1, got %d", exitCode)
+	}
+}
+
+func TestWorktreeRmNoBranch(t *testing.T) {
+	mock := &docker.MockCommander{}
+	exitCode := WorktreeCommand(mock, "rm", "")
+	if exitCode != 1 {
+		t.Fatalf("expected exit 1, got %d", exitCode)
+	}
+}
+
+func TestWorktreeRmGitRootFail(t *testing.T) {
+	mock := &docker.MockCommander{
+		Results: []docker.MockResult{
+			{ExitCode: 1}, // git rev-parse --show-toplevel fails
+		},
+	}
+	exitCode := WorktreeCommand(mock, "rm", "feature")
+	if exitCode != 1 {
+		t.Fatalf("expected exit 1, got %d", exitCode)
+	}
+}
+
 func TestWorktreeRmMergedBranch(t *testing.T) {
 	mock := &docker.MockCommander{
 		Results: []docker.MockResult{
@@ -87,5 +144,57 @@ func TestWorktreeRmMergedBranch(t *testing.T) {
 	}
 	if deleteBranchCall.Args[2] != "feature" {
 		t.Errorf("expected branch name 'feature', got %q", deleteBranchCall.Args[2])
+	}
+}
+
+func TestWorktreeRmUnmergedAbort(t *testing.T) {
+	// Simulate unmerged branch with user declining confirmation via empty stdin
+	origStdin := os.Stdin
+	r, w, _ := os.Pipe()
+	w.Write([]byte("n\n"))
+	w.Close()
+	os.Stdin = r
+	defer func() { os.Stdin = origStdin }()
+
+	mock := &docker.MockCommander{
+		Results: []docker.MockResult{
+			{Stdout: "/tmp/repo\n", ExitCode: 0}, // git rev-parse
+			{Stdout: "* main\n", ExitCode: 0},    // git branch --merged (no feature)
+		},
+	}
+
+	exitCode := WorktreeCommand(mock, "rm", "feature")
+	if exitCode != 0 {
+		t.Fatalf("expected exit 0 (aborted), got %d", exitCode)
+	}
+	// Should NOT have worktree remove or branch delete calls
+	if len(mock.Calls) != 2 {
+		t.Fatalf("expected 2 calls (rev-parse + branch --merged), got %d", len(mock.Calls))
+	}
+}
+
+func TestWorktreePruneGitRootFail(t *testing.T) {
+	mock := &docker.MockCommander{
+		Results: []docker.MockResult{
+			{ExitCode: 1}, // git rev-parse fails
+		},
+	}
+	exitCode := WorktreeCommand(mock, "prune", "")
+	if exitCode != 1 {
+		t.Fatalf("expected exit 1, got %d", exitCode)
+	}
+}
+
+func TestWorktreePruneNoMerged(t *testing.T) {
+	mock := &docker.MockCommander{
+		Results: []docker.MockResult{
+			{Stdout: "/tmp/repo\n", ExitCode: 0}, // git rev-parse
+			{Stdout: "* main\n", ExitCode: 0},    // git branch --merged
+			{Stdout: "worktree /tmp/repo\nHEAD abc\nbranch refs/heads/main\n\n", ExitCode: 0}, // git worktree list --porcelain
+		},
+	}
+	exitCode := WorktreeCommand(mock, "prune", "")
+	if exitCode != 0 {
+		t.Fatalf("expected exit 0, got %d", exitCode)
 	}
 }

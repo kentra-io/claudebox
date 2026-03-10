@@ -1,29 +1,26 @@
 package cmd
 
 import (
-	"os"
 	"testing"
 )
 
 func TestTermEnvArgs(t *testing.T) {
-	// Clear all relevant vars first so the test is hermetic.
-	for _, key := range []string{"TERM", "COLORTERM", "TERM_PROGRAM", "LC_TERMINAL"} {
-		t.Setenv(key, "")
-		os.Unsetenv(key)
-	}
-
 	t.Run("empty when nothing set", func(t *testing.T) {
-		args := termEnvArgs()
+		getenv := func(string) string { return "" }
+		args := termEnvArgs(getenv)
 		if len(args) != 0 {
 			t.Fatalf("expected empty, got %v", args)
 		}
 	})
 
 	t.Run("forwards set vars", func(t *testing.T) {
-		t.Setenv("TERM", "xterm-256color")
-		t.Setenv("TERM_PROGRAM", "iTerm2.app")
+		env := map[string]string{
+			"TERM":         "xterm-256color",
+			"TERM_PROGRAM": "iTerm2.app",
+		}
+		getenv := func(key string) string { return env[key] }
 
-		args := termEnvArgs()
+		args := termEnvArgs(getenv)
 		expected := []string{"-e", "TERM=xterm-256color", "-e", "TERM_PROGRAM=iTerm2.app"}
 		if len(args) != len(expected) {
 			t.Fatalf("expected %v, got %v", expected, args)
@@ -36,12 +33,15 @@ func TestTermEnvArgs(t *testing.T) {
 	})
 
 	t.Run("forwards all four vars", func(t *testing.T) {
-		t.Setenv("TERM", "xterm-256color")
-		t.Setenv("COLORTERM", "truecolor")
-		t.Setenv("TERM_PROGRAM", "iTerm2.app")
-		t.Setenv("LC_TERMINAL", "iTerm2")
+		env := map[string]string{
+			"TERM":         "xterm-256color",
+			"COLORTERM":    "truecolor",
+			"TERM_PROGRAM": "iTerm2.app",
+			"LC_TERMINAL":  "iTerm2",
+		}
+		getenv := func(key string) string { return env[key] }
 
-		args := termEnvArgs()
+		args := termEnvArgs(getenv)
 		if len(args) != 8 { // 4 vars × 2 ("-e" + "KEY=val")
 			t.Fatalf("expected 8 args, got %d: %v", len(args), args)
 		}
@@ -69,6 +69,17 @@ func TestTermEnvArgs(t *testing.T) {
 			if !found {
 				t.Fatalf("missing %s in args: %v", want, args)
 			}
+		}
+	})
+
+	t.Run("defaults to os.Getenv when no arg", func(t *testing.T) {
+		t.Setenv("TERM", "test-term")
+		t.Setenv("COLORTERM", "")
+		t.Setenv("TERM_PROGRAM", "")
+		t.Setenv("LC_TERMINAL", "")
+		args := termEnvArgs()
+		if len(args) != 2 || args[1] != "TERM=test-term" {
+			t.Fatalf("expected TERM forwarded, got %v", args)
 		}
 	})
 }

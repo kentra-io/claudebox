@@ -2,6 +2,7 @@ package docker
 
 import (
 	"fmt"
+	"io"
 	"os"
 )
 
@@ -11,7 +12,11 @@ type Provisioner interface {
 }
 
 // ContextBundle sequences Provisioners. Required ones abort on failure; optional ones warn.
-type ContextBundle struct{ items []bundleItem }
+// Stderr controls where warnings are written; defaults to os.Stderr.
+type ContextBundle struct {
+	Stderr io.Writer
+	items  []bundleItem
+}
 
 type bundleItem struct {
 	p        Provisioner
@@ -32,12 +37,16 @@ func (b *ContextBundle) AddOptional(p Provisioner) *ContextBundle {
 
 // Provision runs all provisioners in order.
 func (b *ContextBundle) Provision(containerName string) error {
+	w := b.Stderr
+	if w == nil {
+		w = os.Stderr
+	}
 	for _, item := range b.items {
 		if err := item.p.Provision(containerName); err != nil {
 			if item.required {
 				return err
 			}
-			fmt.Fprintf(os.Stderr, "warning: %v\n", err)
+			fmt.Fprintf(w, "warning: %v\n", err)
 		}
 	}
 	return nil

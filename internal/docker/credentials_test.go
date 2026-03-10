@@ -97,6 +97,115 @@ func TestProvisionKeychainExtractionFails(t *testing.T) {
 	}
 }
 
+func TestCopyClaudeDirHappyPath(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("HOME", dir)
+
+	// Create ~/.claude directory so CopyClaudeDir actually tries to copy
+	claudeDir := filepath.Join(dir, ".claude")
+	os.MkdirAll(claudeDir, 0o755)
+	os.WriteFile(filepath.Join(claudeDir, "settings.json"), []byte(`{}`), 0o644)
+
+	mock := &MockCommander{
+		Results: []MockResult{
+			{ExitCode: 0}, // tar | docker exec
+			{ExitCode: 0}, // sed settings.json
+		},
+	}
+
+	err := CopyClaudeDir(mock, "test-container")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(mock.Calls) != 2 {
+		t.Fatalf("expected 2 calls, got %d", len(mock.Calls))
+	}
+	// First call should be tar via sh -c
+	if mock.Calls[0].Name != "sh" {
+		t.Fatalf("first call should be sh, got %q", mock.Calls[0].Name)
+	}
+	// Second call should be docker exec sed
+	if mock.Calls[1].Name != "docker" {
+		t.Fatalf("second call should be docker, got %q", mock.Calls[1].Name)
+	}
+	args := strings.Join(mock.Calls[1].Args, " ")
+	if !strings.Contains(args, "sed") {
+		t.Fatalf("second call should run sed: %s", args)
+	}
+}
+
+func TestCopyClaudeDirTarFail(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("HOME", dir)
+
+	claudeDir := filepath.Join(dir, ".claude")
+	os.MkdirAll(claudeDir, 0o755)
+
+	mock := &MockCommander{
+		Results: []MockResult{
+			{ExitCode: 1, Stderr: "tar error"}, // tar fails
+		},
+	}
+
+	err := CopyClaudeDir(mock, "test-container")
+	if err == nil {
+		t.Fatal("expected error for tar failure")
+	}
+	if !strings.Contains(err.Error(), "exited 1") {
+		t.Fatalf("wrong error: %v", err)
+	}
+}
+
+func TestCopyClaudeDirNoDir(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("HOME", dir)
+	// No ~/.claude directory → noop
+
+	mock := &MockCommander{}
+	err := CopyClaudeDir(mock, "test-container")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(mock.Calls) != 0 {
+		t.Fatalf("expected 0 calls, got %d", len(mock.Calls))
+	}
+}
+
+func TestInjectIdleNotificationHookSuccess(t *testing.T) {
+	mock := &MockCommander{
+		Results: []MockResult{
+			{ExitCode: 0}, // docker exec sh -c
+		},
+	}
+
+	err := InjectIdleNotificationHook(mock, "test-container")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(mock.Calls) != 1 {
+		t.Fatalf("expected 1 call, got %d", len(mock.Calls))
+	}
+	if mock.Calls[0].Name != "docker" {
+		t.Fatalf("expected docker call, got %q", mock.Calls[0].Name)
+	}
+}
+
+func TestInjectIdleNotificationHookFail(t *testing.T) {
+	mock := &MockCommander{
+		Results: []MockResult{
+			{ExitCode: 1, Stderr: "jq not found"},
+		},
+	}
+
+	err := InjectIdleNotificationHook(mock, "test-container")
+	if err == nil {
+		t.Fatal("expected error")
+	}
+	if !strings.Contains(err.Error(), "idle notification") {
+		t.Fatalf("wrong error: %v", err)
+	}
+}
+
 func TestMCPProvisionerNoFile(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("HOME", dir)

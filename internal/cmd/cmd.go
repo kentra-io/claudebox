@@ -22,10 +22,15 @@ func currentContainerName() (string, error) {
 // environment into the container. TERM_PROGRAM and LC_TERMINAL are critical —
 // Claude Code (via Ink) checks these to detect the terminal emulator and enable
 // the Kitty keyboard protocol, which is required for Ctrl+Enter / Shift+Enter.
-func termEnvArgs() []string {
+// An optional getenv function can be passed for testing; defaults to os.Getenv.
+func termEnvArgs(getenv ...func(string) string) []string {
+	lookup := os.Getenv
+	if len(getenv) > 0 && getenv[0] != nil {
+		lookup = getenv[0]
+	}
 	var args []string
 	for _, key := range []string{"TERM", "COLORTERM", "TERM_PROGRAM", "LC_TERMINAL"} {
-		if v := os.Getenv(key); v != "" {
+		if v := lookup(key); v != "" {
 			args = append(args, "-e", key+"="+v)
 		}
 	}

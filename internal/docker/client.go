@@ -81,12 +81,25 @@ type MockCall struct {
 	Input string
 }
 
+// MockMatcher matches commands by name and argument substring pattern.
+// When a call matches, its Result is returned. Times limits how many
+// times a matcher can fire (0 = unlimited).
+type MockMatcher struct {
+	Name   string     // command name (e.g., "docker")
+	ArgPat string     // substring match on strings.Join(args, " ")
+	Result MockResult
+	Times  int // max matches (0 = unlimited)
+	matched int
+}
+
 // MockCommander records calls and returns canned results.
+// Matchers are tried first (first-match wins); if none match, sequential Results are used.
 type MockCommander struct {
-	Calls   []MockCall
-	Results []MockResult
-	mu      sync.Mutex
-	idx     int
+	Calls    []MockCall
+	Results  []MockResult
+	Matchers []MockMatcher
+	mu       sync.Mutex
+	idx      int
 }
 
 // MockResult defines what a mock command returns.
@@ -106,10 +119,32 @@ func (m *MockCommander) next() MockResult {
 	return r
 }
 
+func (m *MockCommander) tryMatchers(call MockCall) (MockResult, bool) {
+	joined := strings.Join(call.Args, " ")
+	for i := range m.Matchers {
+		mat := &m.Matchers[i]
+		if mat.Times > 0 && mat.matched >= mat.Times {
+			continue
+		}
+		if mat.Name != "" && mat.Name != call.Name {
+			continue
+		}
+		if mat.ArgPat != "" && !strings.Contains(joined, mat.ArgPat) {
+			continue
+		}
+		mat.matched++
+		return mat.Result, true
+	}
+	return MockResult{}, false
+}
+
 func (m *MockCommander) record(call MockCall) MockResult {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.Calls = append(m.Calls, call)
+	if r, ok := m.tryMatchers(call); ok {
+		return r
+	}
 	return m.next()
 }
 

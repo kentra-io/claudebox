@@ -24,8 +24,10 @@ make test-e2e       # Full (requires Docker + Claude auth)
 2. Every new behavior MUST have a test. Every bug fix MUST have a regression test.
 3. Tests verify **observable behavior** (return values, errors, side effects), not implementation details. A test that breaks when you refactor without changing behavior is a bad test.
 4. Mock ONLY at the `Commander` interface (the Docker/OS boundary). Do not mock internal functions.
-5. Use table-driven tests for multiple cases of the same function.
-6. Write one test, make it pass, then write the next. Do NOT write all tests first.
+5. Use `MockMatcher` for concurrent calls (e.g., `RunCommand` infra setup) and sequential `Results` for deterministic call chains. Prefer matchers over positional indexing when call order is non-deterministic.
+6. Use table-driven tests for multiple cases of the same function.
+7. Write one test, make it pass, then write the next. Do NOT write all tests first.
+8. Use `termEnvArgs(getenv)` with an explicit lookup function in tests instead of `os.Setenv`/`init()` hacks. The variadic `getenv` parameter defaults to `os.Getenv` in production.
 
 ### Definition of Done
 - [ ] `make test` passes
@@ -52,7 +54,13 @@ Three independent build targets with separate `go.mod` files:
 
 ### Commander interface (`internal/docker/client.go`)
 
-All external commands go through `Commander`. Non-zero exit codes are **not** errors — `Run` returns `(stdout, stderr, exitCode, err)` where `err` is only set on exec failure. `MockCommander` returns results from `Results []MockResult` sequentially by index.
+All external commands go through `Commander`. Non-zero exit codes are **not** errors — `Run` returns `(stdout, stderr, exitCode, err)` where `err` is only set on exec failure.
+
+**MockCommander** supports two result modes (both can be used together):
+- **Matchers** (`[]MockMatcher`): first-match-wins by command `Name` and `ArgPat` (substring on joined args). Use for concurrent calls or when positional ordering is fragile. `Times` limits matches (0 = unlimited).
+- **Sequential** (`[]MockResult`): consumed in order by index. Used as fallback when no matcher matches.
+
+Matchers are tried first; unmatched calls fall through to sequential Results.
 
 ### Socket proxy (`proxy/` → `claudebox-socket-proxy:latest`)
 
