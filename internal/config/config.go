@@ -66,7 +66,7 @@ func Defaults() Config {
 		},
 		Env: map[string]string{},
 		Claude: ClaudeConfig{
-			Model:            "sonnet",
+			Model:            "opus",
 			MaxTurns:         50,
 			SystemPrompt:     "",
 			IdleNotification: boolPtr(true),

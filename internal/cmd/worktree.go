@@ -11,6 +11,15 @@ import (
 	"kentra.io/claudebox/internal/docker"
 )
 
+// writeChdirHint writes the target directory to a temp file keyed by the parent
+// shell's PID. The shell wrapper function (from `cb completion`) reads this file
+// after cb exits and cd's into the directory. This is the only portable way for
+// a child process to change the parent shell's working directory.
+func writeChdirHint(dir string) {
+	path := filepath.Join(os.TempDir(), fmt.Sprintf("cb-chdir-%d", os.Getppid()))
+	_ = os.WriteFile(path, []byte(dir), 0600)
+}
+
 // gitRoot returns the git repository root, or prints an error and returns exit code 1.
 func gitRoot(cmd docker.Commander) (string, int) {
 	stdout, _, exitCode, err := cmd.Run("git", "rev-parse", "--show-toplevel")
@@ -65,6 +74,7 @@ func worktreeCreate(cmd docker.Commander, branch string) int {
 	}
 
 	fmt.Printf("Worktree created: %s\n", worktreePath)
+	writeChdirHint(worktreePath)
 
 	if err := os.Chdir(worktreePath); err != nil {
 		fmt.Fprintf(os.Stderr, "Failed to enter worktree: %v\n", err)

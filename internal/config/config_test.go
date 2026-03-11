@@ -137,7 +137,7 @@ func TestDefaults(t *testing.T) {
 	if cfg.Resources.TmpfsSize != "2g" {
 		t.Fatalf("default tmpfs = %q", cfg.Resources.TmpfsSize)
 	}
-	if cfg.Claude.Model != "sonnet" {
+	if cfg.Claude.Model != "opus" {
 		t.Fatalf("default model = %q", cfg.Claude.Model)
 	}
 	if cfg.Claude.MaxTurns != 50 {

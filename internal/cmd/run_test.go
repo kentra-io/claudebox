@@ -74,7 +74,7 @@ func TestRunCommandInvokesClaude(t *testing.T) {
 	if !strings.Contains(args, "claude --dangerously-skip-permissions") {
 		t.Fatalf("last call should invoke claude: %s", args)
 	}
-	if !strings.Contains(args, "--model sonnet") {
+	if !strings.Contains(args, "--model opus") {
 		t.Fatalf("should pass model: %s", args)
 	}
 	if !strings.Contains(args, "--max-turns 50") {

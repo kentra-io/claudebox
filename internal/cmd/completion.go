@@ -5,7 +5,23 @@ import (
 	"os"
 )
 
-const bashCompletion = `_cb() {
+const bashCompletion = `# Shell wrapper: allows cb to change the parent shell's directory (e.g. after worktree create).
+cb() {
+    command cb "$@"
+    local ret=$?
+    local _cb_chdir="/tmp/cb-chdir-$$"
+    if [[ -f "$_cb_chdir" ]]; then
+        local _cb_dir
+        _cb_dir=$(cat "$_cb_chdir")
+        rm -f "$_cb_chdir"
+        if [[ -d "$_cb_dir" ]]; then
+            cd "$_cb_dir" || true
+        fi
+    fi
+    return $ret
+}
+
+_cb() {
     local cur prev words cword
     _init_completion || return
 
@@ -52,7 +68,23 @@ complete -F _cb cb
 complete -F _cb claudebox
 `
 
-const zshCompletion = `_cb() {
+const zshCompletion = `# Shell wrapper: allows cb to change the parent shell's directory (e.g. after worktree create).
+cb() {
+    command cb "$@"
+    local ret=$?
+    local _cb_chdir="/tmp/cb-chdir-$$"
+    if [[ -f "$_cb_chdir" ]]; then
+        local _cb_dir
+        _cb_dir=$(cat "$_cb_chdir")
+        rm -f "$_cb_chdir"
+        if [[ -d "$_cb_dir" ]]; then
+            cd "$_cb_dir" || true
+        fi
+    fi
+    return $ret
+}
+
+_cb() {
     local state
 
     _arguments \
@@ -115,7 +147,22 @@ compdef _cb cb
 compdef _cb claudebox
 `
 
-const fishCompletion = `# cb fish completion
+const fishCompletion = `# Shell wrapper: allows cb to change the parent shell's directory (e.g. after worktree create).
+function cb --wraps=cb
+    command cb $argv
+    set -l ret $status
+    set -l _cb_chdir "/tmp/cb-chdir-$fish_pid"
+    if test -f "$_cb_chdir"
+        set -l _cb_dir (cat "$_cb_chdir")
+        rm -f "$_cb_chdir"
+        if test -d "$_cb_dir"
+            cd "$_cb_dir"
+        end
+    end
+    return $ret
+end
+
+# cb fish completion
 
 set -l cb_commands run shell attach list ls destroy rm build worktree wt completion
 
