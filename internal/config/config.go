@@ -136,8 +136,8 @@ func LoadFrom(r io.Reader) (Config, error) {
 	if overlay.Network.ExposeHostPorts != nil {
 		cfg.Network.ExposeHostPorts = overlay.Network.ExposeHostPorts
 	}
-	if overlay.Env != nil {
-		cfg.Env = overlay.Env
+	for k, v := range overlay.Env {
+		cfg.Env[k] = v
 	}
 	if overlay.Claude.Model != "" {
 		cfg.Claude.Model = overlay.Claude.Model

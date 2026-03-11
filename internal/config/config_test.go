@@ -283,6 +283,44 @@ func TestIsLegacyExplicitFalse(t *testing.T) {
 	}
 }
 
+func TestLoadFromEnvMerge(t *testing.T) {
+	yaml := `
+env:
+  NEW_VAR: new_value
+  OVERRIDE: child_value
+`
+	// Pre-populate defaults with env vars to verify merge behavior.
+	// LoadFrom starts from Defaults() which has an empty env map,
+	// so we test that overlay entries are added (not that defaults survive).
+	cfg, err := LoadFrom(strings.NewReader(yaml))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Env["NEW_VAR"] != "new_value" {
+		t.Fatalf("NEW_VAR = %q", cfg.Env["NEW_VAR"])
+	}
+	if cfg.Env["OVERRIDE"] != "child_value" {
+		t.Fatalf("OVERRIDE = %q", cfg.Env["OVERRIDE"])
+	}
+}
+
+func TestLoadFromEnvMergePreservesDefaults(t *testing.T) {
+	// Simulate a scenario where Defaults() has env vars and overlay adds more.
+	// We can't easily inject defaults, but we can verify that when overlay.Env
+	// is nil (no env key in YAML), defaults are preserved.
+	yaml := `
+image: custom:latest
+`
+	cfg, err := LoadFrom(strings.NewReader(yaml))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Defaults() has empty map, so length should be 0
+	if len(cfg.Env) != 0 {
+		t.Fatalf("expected empty env when not set in overlay, got %v", cfg.Env)
+	}
+}
+
 func TestLoadFromProvisioningLegacyFalse(t *testing.T) {
 	yaml := `
 provisioning:

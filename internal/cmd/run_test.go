@@ -317,6 +317,9 @@ func TestBuildContextBundleLegacy(t *testing.T) {
 
 	credJSON := `{"claudeAiOauth":{"accessToken":"tok"}}`
 	mock := &docker.MockCommander{
+		Matchers: []docker.MockMatcher{
+			{Name: "git", ArgPat: "config --global", Result: docker.MockResult{ExitCode: 1}},
+		},
 		Results: []docker.MockResult{
 			{Stdout: credJSON, ExitCode: 0}, // security find-generic-password
 			{ExitCode: 0},                   // docker exec (credentials.json)
@@ -329,8 +332,9 @@ func TestBuildContextBundleLegacy(t *testing.T) {
 	if err := bundle.Provision("c"); err != nil {
 		t.Fatal(err)
 	}
-	if len(mock.Calls) != 3 {
-		t.Fatalf("expected 3 calls, got %d", len(mock.Calls))
+	// 3 credential calls + 2 git config reads (user.name, user.email)
+	if len(mock.Calls) != 5 {
+		t.Fatalf("expected 5 calls, got %d", len(mock.Calls))
 	}
 	if mock.Calls[0].Name != "security" {
 		t.Fatalf("first call should be security, got %q", mock.Calls[0].Name)
@@ -348,6 +352,9 @@ func TestBuildContextBundleNonLegacy(t *testing.T) {
 
 	credJSON := `{"claudeAiOauth":{"accessToken":"tok"}}`
 	mock := &docker.MockCommander{
+		Matchers: []docker.MockMatcher{
+			{Name: "git", ArgPat: "config --global", Result: docker.MockResult{ExitCode: 1}},
+		},
 		Results: []docker.MockResult{
 			{Stdout: credJSON, ExitCode: 0}, // security find-generic-password
 			{ExitCode: 0},                   // docker exec (credentials.json)
@@ -365,13 +372,14 @@ func TestBuildContextBundleNonLegacy(t *testing.T) {
 	if err := bundle.Provision("c"); err != nil {
 		t.Fatal(err)
 	}
-	if len(mock.Calls) != 4 {
-		t.Fatalf("expected 4 calls, got %d", len(mock.Calls))
+	// 4 credential/MCP calls + 2 git config reads (user.name, user.email)
+	if len(mock.Calls) != 6 {
+		t.Fatalf("expected 6 calls, got %d", len(mock.Calls))
 	}
 	if mock.Calls[0].Name != "security" {
 		t.Fatalf("first call should be security, got %q", mock.Calls[0].Name)
 	}
 	if !strings.Contains(mock.Calls[3].Input, "mcpServers") {
-		t.Fatalf("last call input should contain mcpServers: %s", mock.Calls[3].Input)
+		t.Fatalf("call 3 input should contain mcpServers: %s", mock.Calls[3].Input)
 	}
 }

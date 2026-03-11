@@ -11,6 +11,16 @@ import (
 	"kentra.io/claudebox/internal/docker"
 )
 
+// gitRoot returns the git repository root, or prints an error and returns exit code 1.
+func gitRoot(cmd docker.Commander) (string, int) {
+	stdout, _, exitCode, err := cmd.Run("git", "rev-parse", "--show-toplevel")
+	if err != nil || exitCode != 0 {
+		fmt.Fprintln(os.Stderr, "Failed to find git root. Are you in a git repository?")
+		return "", 1
+	}
+	return strings.TrimSpace(stdout), 0
+}
+
 // WorktreeCommand dispatches worktree subcommands.
 func WorktreeCommand(cmd docker.Commander, action, branch string) int {
 	switch action {
@@ -40,14 +50,10 @@ func worktreeCreate(cmd docker.Commander, branch string) int {
 		return 1
 	}
 
-	// Find git root
-	stdout, _, exitCode, err := cmd.Run("git", "rev-parse", "--show-toplevel")
-	if err != nil || exitCode != 0 {
-		fmt.Fprintln(os.Stderr, "Failed to find git root. Are you in a git repository?")
-		return 1
+	root, exitCode := gitRoot(cmd)
+	if exitCode != 0 {
+		return exitCode
 	}
-
-	root := strings.TrimSpace(stdout)
 	worktreePath := filepath.Join(root, ".worktrees", branch)
 
 	fmt.Printf("Creating worktree at %s on branch %s...\n", worktreePath, branch)
@@ -101,13 +107,10 @@ func worktreeRm(cmd docker.Commander, branch string) int {
 		return 1
 	}
 
-	// Find git root
-	stdout, _, exitCode, err := cmd.Run("git", "rev-parse", "--show-toplevel")
-	if err != nil || exitCode != 0 {
-		fmt.Fprintln(os.Stderr, "Failed to find git root. Are you in a git repository?")
-		return 1
+	root, exitCode := gitRoot(cmd)
+	if exitCode != 0 {
+		return exitCode
 	}
-	root := strings.TrimSpace(stdout)
 	worktreePath := filepath.Join(root, ".worktrees", branch)
 
 	// Check if branch is merged into HEAD
@@ -167,13 +170,10 @@ func branchInMergedOutput(output, branch string) bool {
 
 // worktreePrune removes all worktrees whose branches are merged into HEAD.
 func worktreePrune(cmd docker.Commander) int {
-	// Find git root
-	stdout, _, exitCode, err := cmd.Run("git", "rev-parse", "--show-toplevel")
-	if err != nil || exitCode != 0 {
-		fmt.Fprintln(os.Stderr, "Failed to find git root. Are you in a git repository?")
-		return 1
+	root, exitCode := gitRoot(cmd)
+	if exitCode != 0 {
+		return exitCode
 	}
-	root := strings.TrimSpace(stdout)
 	worktreesDir := filepath.Join(root, ".worktrees")
 
 	// Get merged branches
@@ -184,7 +184,9 @@ func worktreePrune(cmd docker.Commander) int {
 	}
 	merged := map[string]bool{}
 	for _, line := range strings.Split(mergedOut, "\n") {
-		name := strings.TrimPrefix(strings.TrimSpace(line), "* ")
+		name := strings.TrimSpace(line)
+		name = strings.TrimPrefix(name, "* ")
+		name = strings.TrimPrefix(name, "+ ")
 		name = strings.TrimSpace(name)
 		if name != "" {
 			merged[name] = true

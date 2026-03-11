@@ -93,8 +93,7 @@ func RunCommand(cmd docker.Commander, cfg config.Config, getenv ...func(string) 
 	}
 
 	// 3. Start claude session
-	claudeArgs := append([]string{"exec", "-it"}, termEnvArgs(getenv...)...)
-	claudeArgs = append(claudeArgs, name, "claude", "--dangerously-skip-permissions")
+	claudeArgs := []string{"claude", "--dangerously-skip-permissions"}
 	if cfg.Claude.Model != "" {
 		claudeArgs = append(claudeArgs, "--model", cfg.Claude.Model)
 	}
@@ -105,7 +104,7 @@ func RunCommand(cmd docker.Commander, cfg config.Config, getenv ...func(string) 
 		claudeArgs = append(claudeArgs, "--system-prompt", cfg.Claude.SystemPrompt)
 	}
 
-	return cmd.RunInteractive("docker", claudeArgs...)
+	return dockerExecInteractive(cmd, name, getenv, claudeArgs...)
 }
 
 // buildContextBundle assembles the provisioners for a new container based on config.
@@ -126,6 +125,8 @@ func buildContextBundle(cmd docker.Commander, cfg config.Config, projectPath str
 			}
 		}
 	}
+
+	b.AddOptional(&docker.GitIdentityProvisioner{Cmd: cmd})
 
 	return b
 }

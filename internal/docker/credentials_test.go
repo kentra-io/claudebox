@@ -342,6 +342,76 @@ func TestClaudeDirProvisionerDelegates(t *testing.T) {
 	}
 }
 
+func TestGitIdentityProvisionerBothSet(t *testing.T) {
+	mock := &MockCommander{
+		Results: []MockResult{
+			{Stdout: "Alice\n", ExitCode: 0},             // git config --global user.name
+			{ExitCode: 0},                                // docker exec git config user.name
+			{Stdout: "alice@example.com\n", ExitCode: 0}, // git config --global user.email
+			{ExitCode: 0},                                // docker exec git config user.email
+		},
+	}
+
+	p := &GitIdentityProvisioner{Cmd: mock}
+	if err := p.Provision("c"); err != nil {
+		t.Fatal(err)
+	}
+	if len(mock.Calls) != 4 {
+		t.Fatalf("expected 4 calls, got %d", len(mock.Calls))
+	}
+
+	// Verify user.name was read then written
+	if mock.Calls[0].Name != "git" {
+		t.Fatalf("call 0 should be git, got %q", mock.Calls[0].Name)
+	}
+	nameArgs := strings.Join(mock.Calls[1].Args, " ")
+	if !strings.Contains(nameArgs, "user.name") || !strings.Contains(nameArgs, "Alice") {
+		t.Fatalf("call 1 should set user.name to Alice: %s", nameArgs)
+	}
+
+	// Verify user.email was read then written
+	emailArgs := strings.Join(mock.Calls[3].Args, " ")
+	if !strings.Contains(emailArgs, "user.email") || !strings.Contains(emailArgs, "alice@example.com") {
+		t.Fatalf("call 3 should set user.email: %s", emailArgs)
+	}
+}
+
+func TestGitIdentityProvisionerNoneSet(t *testing.T) {
+	mock := &MockCommander{
+		Results: []MockResult{
+			{ExitCode: 1}, // git config --global user.name (not set)
+			{ExitCode: 1}, // git config --global user.email (not set)
+		},
+	}
+
+	p := &GitIdentityProvisioner{Cmd: mock}
+	if err := p.Provision("c"); err != nil {
+		t.Fatal(err)
+	}
+	// Only the two read calls, no writes
+	if len(mock.Calls) != 2 {
+		t.Fatalf("expected 2 calls, got %d", len(mock.Calls))
+	}
+}
+
+func TestGitIdentityProvisionerPartialSet(t *testing.T) {
+	mock := &MockCommander{
+		Results: []MockResult{
+			{Stdout: "Alice\n", ExitCode: 0}, // user.name exists
+			{ExitCode: 0},                    // docker exec set user.name
+			{ExitCode: 1},                    // user.email not set
+		},
+	}
+
+	p := &GitIdentityProvisioner{Cmd: mock}
+	if err := p.Provision("c"); err != nil {
+		t.Fatal(err)
+	}
+	if len(mock.Calls) != 3 {
+		t.Fatalf("expected 3 calls, got %d", len(mock.Calls))
+	}
+}
+
 func TestCredentialsProvisionerDelegates(t *testing.T) {
 	credJSON := `{"claudeAiOauth":{"accessToken":"test-token-123"}}`
 	mock := &MockCommander{

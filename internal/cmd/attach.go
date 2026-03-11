@@ -21,7 +21,5 @@ func AttachCommand(cmd docker.Commander, getenv ...func(string) string) int {
 		return 1
 	}
 
-	args := append([]string{"exec", "-it"}, termEnvArgs(getenv...)...)
-	args = append(args, name, "claude", "--resume")
-	return cmd.RunInteractive("docker", args...)
+	return dockerExecInteractive(cmd, name, getenv, "claude", "--resume")
 }

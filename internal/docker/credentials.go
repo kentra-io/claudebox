@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 )
 
 // CopyClaudeDir copies ~/.claude into the container via tar.
@@ -101,12 +102,10 @@ func (p *MCPProvisioner) Provision(name string) error {
 		return fmt.Errorf("mcp: marshal ~/.claude.json: %w", err)
 	}
 
-	_, stderr, exitCode, err := p.Cmd.RunWithInput("docker",
-		string(out),
+	if err := runDockerWithInput(p.Cmd, string(out),
 		"exec", "-i", name,
-		"sh", "-c", "cat > /home/agent/.claude.json")
-	if err != nil || exitCode != 0 {
-		return fmt.Errorf("mcp: write ~/.claude.json: %s", stderr)
+		"sh", "-c", "cat > /home/agent/.claude.json"); err != nil {
+		return fmt.Errorf("mcp: write ~/.claude.json: %w", err)
 	}
 
 	return nil
@@ -119,12 +118,27 @@ func InjectIdleNotificationHook(cmd Commander, containerName string) error {
 mkdir -p /home/agent/.claude
 [ -f "$s" ] || echo '{}' > "$s"
 jq '.hooks.Stop = (.hooks.Stop // []) + [{"matcher":"","hooks":[{"type":"command","command":"[ -e /dev/tty ] && printf \"\\a\" > /dev/tty || true"}]}]' "$s" > /tmp/.cb_s && mv /tmp/.cb_s "$s"`
-	_, stderr, exitCode, err := cmd.Run("docker", "exec", containerName, "sh", "-c", script)
-	if err != nil {
+	if err := runDocker(cmd, "exec", containerName, "sh", "-c", script); err != nil {
 		return fmt.Errorf("inject idle notification hook: %w", err)
 	}
-	if exitCode != 0 {
-		return fmt.Errorf("inject idle notification hook exited %d: %s", exitCode, stderr)
+	return nil
+}
+
+// GitIdentityProvisioner copies the host's git user.name and user.email
+// into the container so commits are attributed correctly.
+type GitIdentityProvisioner struct {
+	Cmd Commander
+}
+
+func (p *GitIdentityProvisioner) Provision(containerName string) error {
+	for _, key := range []string{"user.name", "user.email"} {
+		val, _, exitCode, _ := p.Cmd.Run("git", "config", "--global", key)
+		if exitCode == 0 {
+			val = strings.TrimSpace(val)
+			if val != "" {
+				_ = runDocker(p.Cmd, "exec", containerName, "git", "config", "--global", key, val)
+			}
+		}
 	}
 	return nil
 }
@@ -157,22 +171,18 @@ func ProvisionKeychainCredentials(cmd Commander, containerName string) error {
 	}
 
 	// Write .credentials.json into container
-	_, stderr, exitCode, err := cmd.RunWithInput("docker",
-		credentials,
+	if err := runDockerWithInput(cmd, credentials,
 		"exec", "-i", containerName,
-		"sh", "-c", "cat > /home/agent/.claude/.credentials.json && chmod 600 /home/agent/.claude/.credentials.json")
-	if err != nil || exitCode != 0 {
-		return fmt.Errorf("failed to provision credentials into container: %s", stderr)
+		"sh", "-c", "cat > /home/agent/.claude/.credentials.json && chmod 600 /home/agent/.claude/.credentials.json"); err != nil {
+		return fmt.Errorf("failed to provision credentials into container: %w", err)
 	}
 
 	// Write .claude.json (onboarding marker)
 	claudeJSON, _ := json.MarshalIndent(map[string]bool{"hasCompletedOnboarding": true}, "", "  ")
-	_, _, exitCode, err = cmd.RunWithInput("docker",
-		string(claudeJSON),
+	if err := runDockerWithInput(cmd, string(claudeJSON),
 		"exec", "-i", containerName,
-		"sh", "-c", "cat > /home/agent/.claude.json")
-	if err != nil || exitCode != 0 {
-		return fmt.Errorf("failed to write .claude.json: %s", stderr)
+		"sh", "-c", "cat > /home/agent/.claude.json"); err != nil {
+		return fmt.Errorf("failed to write .claude.json: %w", err)
 	}
 
 	return nil

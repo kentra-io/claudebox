@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 
+	"kentra.io/claudebox/internal/docker"
 	"kentra.io/claudebox/internal/naming"
 )
 
@@ -16,6 +17,15 @@ func currentContainerName() (string, error) {
 	}
 	worktree := naming.DetectWorktree()
 	return naming.ContainerName(projectPath, worktree), nil
+}
+
+// dockerExecInteractive builds a `docker exec -it` command with terminal env args
+// and runs it interactively, returning the exit code.
+func dockerExecInteractive(cmd docker.Commander, name string, getenv []func(string) string, command ...string) int {
+	args := append([]string{"exec", "-it"}, termEnvArgs(getenv...)...)
+	args = append(args, name)
+	args = append(args, command...)
+	return cmd.RunInteractive("docker", args...)
 }
 
 // termEnvArgs returns docker exec "-e" flags that forward the host's terminal
