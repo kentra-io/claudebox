@@ -136,7 +136,7 @@ func (p *GitIdentityProvisioner) Provision(containerName string) error {
 		if exitCode == 0 {
 			val = strings.TrimSpace(val)
 			if val != "" {
-				_ = runDocker(p.Cmd, "exec", containerName, "git", "config", "--global", key, val)
+				_ = runDocker(p.Cmd, "exec", containerName, "git", "config", key, val)
 			}
 		}
 	}
