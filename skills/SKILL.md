@@ -1,0 +1,64 @@
+# Claudebox Environment
+
+You are running inside a **claudebox** container — a sandboxed Docker environment for Claude Code agents.
+
+## Environment
+
+- **OS**: Ubuntu 24.04, user `agent` (UID 501:20)
+- **Project**: bind-mounted at the current working directory
+- **Tools**: Node 22, Docker CLI + Compose, git, ripgrep, jq, build-essential, socat, tmux
+
+## Docker Socket Proxy
+
+All Docker commands go through a socket proxy. Direct access to the Docker socket is blocked.
+
+- **DOCKER_HOST**: `tcp://claudebox-socket-proxy:2375`
+- **Allowed**: container, image, network, volume, build, exec operations
+- **Blocked**: raw socket access, privileged operations
+- **Port binding**: All `-p`/`--publish` flags are silently stripped — you cannot expose ports to the host
+- **Container name rewriting**: Container names are automatically prefixed with `COMPOSE_PROJECT_NAME` to prevent collisions across worktrees
+- **Worktree visibility**: `docker ps` only shows containers belonging to the current worktree
+
+### Port binding errors
+
+If a service needs to be accessed, use Docker networking (container-to-container) instead of host port bindings. Containers on the same `claudebox` network can reach each other by name.
+
+## Compose Bridge
+
+The `dcompose-bridge` script connects this container to docker-compose networks with socat forwarding:
+
+- **Connect**: `dcompose-bridge` (auto-runs when using `docker compose up` via the wrapper)
+- **Disconnect**: `dcompose-bridge -d`
+- Uses `CLAUDEBOX_CONTAINER_NAME` env var to identify this container
+
+## Worktree Isolation
+
+Each git worktree gets its own isolated container:
+
+- **COMPOSE_PROJECT_NAME**: auto-set per worktree to namespace compose resources
+- Containers in different worktrees cannot see each other via `docker ps`
+- Each worktree has its own compose networks and volumes
+
+## Key Environment Variables
+
+| Variable | Purpose |
+|---|---|
+| `DOCKER_HOST` | Points to socket proxy (`tcp://claudebox-socket-proxy:2375`) |
+| `COMPOSE_PROJECT_NAME` | Worktree-scoped compose namespace |
+| `CLAUDEBOX_CONTAINER_NAME` | This container's name (used by dcompose-bridge) |
+| `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC` | Set to `1` — disables telemetry |
+
+## Constraints
+
+- **No host port publishing** — `-p` flags are dropped by the proxy
+- **No raw Docker socket** — all access goes through the proxy
+- **Capabilities**: `--cap-drop=ALL` with only `NET_RAW` added back
+- **`/tmp`** is a size-limited tmpfs (default 2GB)
+- **No privileged containers** — `--privileged` is blocked
+
+## When to Use This Knowledge
+
+- When you detect you're inside a claudebox container (check for `CLAUDEBOX_CONTAINER_NAME` env var)
+- Docker errors related to port binding or socket access
+- Compose networking or cross-container communication questions
+- Questions about available tools or environment capabilities

@@ -20,6 +20,8 @@ images: build ## Build Docker images via the CLI
 
 install: ## Install to GOPATH/bin
 	go install .
+	@mkdir -p $(HOME)/.claude/skills/claudebox
+	@cp skills/SKILL.md $(HOME)/.claude/skills/claudebox/SKILL.md
 
 clean: ## Remove build artifacts
 	rm -f cb

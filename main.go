@@ -19,6 +19,7 @@ Usage:
   cb list             List all claudebox containers
   cb destroy [name]   Remove a container (default: current project)
   cb build            Build proxy and agent Docker images
+  cb init             Initialize project (claudebox.yaml + skill symlink)
   cb worktree create <branch>  Create a git worktree at .worktrees/<branch>
   cb worktree ls               List all git worktrees
   cb worktree merge <branch>   Merge worktree branch into current branch
@@ -75,6 +76,9 @@ func run(args []string) int {
 			target = args[1]
 		}
 		return cmd.DestroyCommand(realCmd(), target)
+
+	case "init":
+		return cmd.InitCommand()
 
 	case "build":
 		if projectRoot, found := config.FindClaudeboxDir(""); found {

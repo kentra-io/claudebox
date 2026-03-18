@@ -25,7 +25,7 @@ _cb() {
     local cur prev words cword
     _init_completion || return
 
-    local top_commands="run shell attach list ls destroy rm build worktree wt completion"
+    local top_commands="run shell attach list ls destroy rm build init worktree wt completion"
     local wt_commands="create ls list merge rm remove prune"
 
     case "$cword" in
@@ -102,6 +102,7 @@ _cb() {
             'destroy[Remove a container]' \
             'rm[Remove a container]' \
             'build[Build proxy and agent Docker images]' \
+            'init[Initialize project for claudebox]' \
             'worktree[Manage git worktrees]' \
             'wt[Manage git worktrees]' \
             'completion[Print shell completion script]'
@@ -164,7 +165,7 @@ end
 
 # cb fish completion
 
-set -l cb_commands run shell attach list ls destroy rm build worktree wt completion
+set -l cb_commands run shell attach list ls destroy rm build init worktree wt completion
 
 complete -c cb -f -n "not __fish_seen_subcommand_from $cb_commands" -a run     -d 'Create container and start a Claude session'
 complete -c cb -f -n "not __fish_seen_subcommand_from $cb_commands" -a shell   -d 'Open interactive bash in the container'
@@ -174,6 +175,7 @@ complete -c cb -f -n "not __fish_seen_subcommand_from $cb_commands" -a ls      -
 complete -c cb -f -n "not __fish_seen_subcommand_from $cb_commands" -a destroy -d 'Remove a container'
 complete -c cb -f -n "not __fish_seen_subcommand_from $cb_commands" -a rm      -d 'Remove a container'
 complete -c cb -f -n "not __fish_seen_subcommand_from $cb_commands" -a build   -d 'Build proxy and agent Docker images'
+complete -c cb -f -n "not __fish_seen_subcommand_from $cb_commands" -a init    -d 'Initialize project for claudebox'
 complete -c cb -f -n "not __fish_seen_subcommand_from $cb_commands" -a worktree -d 'Manage git worktrees'
 complete -c cb -f -n "not __fish_seen_subcommand_from $cb_commands" -a wt      -d 'Manage git worktrees'
 complete -c cb -f -n "not __fish_seen_subcommand_from $cb_commands" -a completion -d 'Print shell completion script'

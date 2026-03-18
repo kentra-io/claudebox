@@ -20,9 +20,10 @@ func CopyClaudeDir(cmd Commander, containerName string) error {
 		return nil // nothing to copy
 	}
 
-	// tar cf - -C "$HOME" .claude | docker exec -i <name> tar xf - -C /home/agent/
+	// tar cf - -h -C "$HOME" .claude | docker exec -i <name> tar xf - -C /home/agent/
+	// -h dereferences symlinks so that e.g. ~/.claude/skills/ symlinks resolve to real files
 	_, stderr, exitCode, err := cmd.Run("sh", "-c",
-		fmt.Sprintf(`tar cf - -C "%s" .claude | docker exec -i %s tar xf - -C /home/agent/`, home, containerName))
+		fmt.Sprintf(`tar cf - -h -C "%s" .claude | docker exec -i %s tar xf - -C /home/agent/`, home, containerName))
 	if err != nil {
 		return fmt.Errorf("copy .claude failed: %w", err)
 	}
