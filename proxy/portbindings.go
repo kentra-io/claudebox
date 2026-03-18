@@ -6,6 +6,7 @@ import (
 	"flag"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"os"
 	"strconv"
@@ -33,6 +34,12 @@ func init() {
 // in-place and lets it proceed. Uses map[string]any to preserve all fields.
 func stripPortBindings(drop bool, r *http.Request) error {
 	if !drop {
+		return nil
+	}
+
+	// Skip stripping if the requesting container opted in to port publishing
+	if allowsPortPublish(r.RemoteAddr) {
+		slog.Debug("skipping port binding strip — container has allow-port-publish label", "client", r.RemoteAddr)
 		return nil
 	}
 
@@ -96,4 +103,33 @@ func stripPortBindings(drop bool, r *http.Request) error {
 	r.ContentLength = int64(len(newBody))
 
 	return nil
+}
+
+// allowsPortPublish checks whether the requesting container has the
+// claudebox.allow-port-publish=true label, which opts it out of port binding
+// stripping. Uses the same container lookup pattern as lookupProjectPath.
+func allowsPortPublish(remoteAddr string) bool {
+	clientIP, _, err := net.SplitHostPort(remoteAddr)
+	if err != nil {
+		clientIP = remoteAddr
+	}
+
+	containers, err := listContainers()
+	if err != nil {
+		slog.Debug("allowsPortPublish: failed to list containers", "error", err)
+		return false
+	}
+
+	for _, c := range containers {
+		if c.NetworkSettings == nil {
+			continue
+		}
+		for _, n := range c.NetworkSettings.Networks {
+			if n.IPAddress == clientIP {
+				return c.Labels["claudebox.allow-port-publish"] == "true"
+			}
+		}
+	}
+
+	return false
 }

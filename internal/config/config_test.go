@@ -367,3 +367,82 @@ provisioning:
 		t.Fatal("IsLegacy() should be true when legacy_claude_dir not set in YAML")
 	}
 }
+
+func TestDockerTestcontainersEnabled(t *testing.T) {
+	tests := []struct {
+		name     string
+		config   DockerConfig
+		expected bool
+	}{
+		{"nil (default)", DockerConfig{}, false},
+		{"explicit false", DockerConfig{Testcontainers: boolPtr(false)}, false},
+		{"explicit true", DockerConfig{Testcontainers: boolPtr(true)}, true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := tt.config.TestcontainersEnabled(); got != tt.expected {
+				t.Fatalf("TestcontainersEnabled() = %v, want %v", got, tt.expected)
+			}
+		})
+	}
+}
+
+func TestLoadFromDockerTestcontainersTrue(t *testing.T) {
+	yaml := `
+docker:
+  testcontainers: true
+`
+	cfg, err := LoadFrom(strings.NewReader(yaml))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !cfg.Docker.TestcontainersEnabled() {
+		t.Fatal("TestcontainersEnabled() should be true")
+	}
+}
+
+func TestLoadFromDockerTestcontainersFalse(t *testing.T) {
+	yaml := `
+docker:
+  testcontainers: false
+`
+	cfg, err := LoadFrom(strings.NewReader(yaml))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Docker.TestcontainersEnabled() {
+		t.Fatal("TestcontainersEnabled() should be false when explicitly set to false")
+	}
+}
+
+func TestLoadFromDockerNotSet(t *testing.T) {
+	cfg, err := LoadFrom(strings.NewReader(""))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Docker.TestcontainersEnabled() {
+		t.Fatal("TestcontainersEnabled() should be false when docker section not set")
+	}
+}
+
+func TestLoadFromDockerOverlay(t *testing.T) {
+	yaml := `
+docker:
+  testcontainers: true
+image: custom:latest
+`
+	cfg, err := LoadFrom(strings.NewReader(yaml))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Image != "custom:latest" {
+		t.Fatalf("image = %q", cfg.Image)
+	}
+	if !cfg.Docker.TestcontainersEnabled() {
+		t.Fatal("TestcontainersEnabled() should be true")
+	}
+	// Other defaults preserved
+	if cfg.Resources.CPUs != 2 {
+		t.Fatalf("cpus should remain default, got %d", cfg.Resources.CPUs)
+	}
+}

@@ -281,3 +281,83 @@ func TestDestroyContainerFail(t *testing.T) {
 		t.Fatal("expected error for failed destroy")
 	}
 }
+
+func TestCreateContainerTestcontainersEnabled(t *testing.T) {
+	tc := true
+	cfg := config.Defaults()
+	cfg.Docker.Testcontainers = &tc
+
+	mock := &MockCommander{
+		Results: []MockResult{
+			{ExitCode: 0}, // docker create
+			{ExitCode: 0}, // docker start
+		},
+	}
+
+	opts := ContainerOpts{
+		Name:          "claudebox-abc123",
+		ImageName:     "claudebox-agent:latest",
+		ProjectPath:   "/projects/foo",
+		Worktree:      "main",
+		ComposePrefix: "claudebox-abc123",
+		NetworkName:   "claudebox-net",
+		Config:        cfg,
+	}
+
+	if err := CreateContainer(mock, opts); err != nil {
+		t.Fatal(err)
+	}
+
+	args := strings.Join(mock.Calls[0].Args, " ")
+
+	checks := []string{
+		"--label claudebox.allow-port-publish=true",
+		"-e TESTCONTAINERS_HOST_OVERRIDE=host.docker.internal",
+		"-e TESTCONTAINERS_RYUK_DISABLED=true",
+		"--add-host=host.docker.internal:host-gateway",
+	}
+
+	for _, check := range checks {
+		if !strings.Contains(args, check) {
+			t.Errorf("missing arg %q in: %s", check, args)
+		}
+	}
+}
+
+func TestCreateContainerTestcontainersDisabled(t *testing.T) {
+	mock := &MockCommander{
+		Results: []MockResult{
+			{ExitCode: 0}, // docker create
+			{ExitCode: 0}, // docker start
+		},
+	}
+
+	opts := ContainerOpts{
+		Name:          "claudebox-abc123",
+		ImageName:     "claudebox-agent:latest",
+		ProjectPath:   "/projects/foo",
+		Worktree:      "main",
+		ComposePrefix: "claudebox-abc123",
+		NetworkName:   "claudebox-net",
+		Config:        config.Defaults(),
+	}
+
+	if err := CreateContainer(mock, opts); err != nil {
+		t.Fatal(err)
+	}
+
+	args := strings.Join(mock.Calls[0].Args, " ")
+
+	absent := []string{
+		"claudebox.allow-port-publish",
+		"TESTCONTAINERS_HOST_OVERRIDE",
+		"TESTCONTAINERS_RYUK_DISABLED",
+		"host.docker.internal:host-gateway",
+	}
+
+	for _, check := range absent {
+		if strings.Contains(args, check) {
+			t.Errorf("should not contain %q when testcontainers disabled, in: %s", check, args)
+		}
+	}
+}

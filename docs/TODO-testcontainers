@@ -1,0 +1,37 @@
+  What's blocking testcontainers
+
+  The proxy has several hardcoded restrictions that conflict with how testcontainers works:
+
+  1. -droppublishports (proxy/portbindings.go) — Strips all port bindings from container create requests.
+  Testcontainers relies on published ports to discover which host port maps to the container service. This is the
+   primary blocker.
+  2. Bind mount restrictions (proxy/bindmounts.go) — All bind mount sources must be within the container's
+  claudebox.project-path. Testcontainers may mount temp dirs or other paths outside your project.
+  3. -blockunsafe (proxy/hostconfig.go) — Blocks privileged mode, capabilities, host namespaces, security opts,
+  devices. Some testcontainers images (e.g., databases) may need CapAdd or specific configs.
+  4. -rewritecontainernames — Rewrites container names with a compose prefix, which could confuse testcontainers'
+   container discovery.
+
+  What needs to change
+
+  The proxy is a singleton shared across all claudebox sessions, so per-project proxy flags aren't
+  straightforward. But we can add config options that get passed as environment variables or labels, and have the
+   proxy make per-request decisions based on the requesting container's labels.
+
+  Here's a practical approach — add a docker section to claudebox.yaml:
+
+  # claudebox.yaml
+  docker:
+    allow_port_publish: true    # disable -droppublishports for this project
+    allow_bind_mounts: ["/tmp"] # extra allowed bind mount prefixes
+    allow_capabilities: true    # relax -blockunsafe for CapAdd
+
+  These would become container labels (e.g., claudebox.allow-port-publish=true), and the proxy would check labels
+   per-request instead of applying blanket restrictions.
+
+  Want me to implement this? It would touch:
+  - internal/config/config.go — new DockerConfig struct
+  - internal/docker/container.go — pass config as container labels
+  - proxy/portbindings.go — check requesting container's labels before stripping
+  - proxy/hostconfig.go — check labels before blocking capabilities
+  - proxy/bindmounts.go — check labels for extra allowed mount paths

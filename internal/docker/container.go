@@ -33,7 +33,7 @@ func CreateContainer(cmd Commander, opts ContainerOpts) error {
 		"--cap-drop=ALL",
 		"--cap-add=NET_RAW",
 		"--security-opt=no-new-privileges",
-		"--tmpfs", fmt.Sprintf("/tmp:size=%s", opts.Config.Resources.TmpfsSize),
+		"--tmpfs", fmt.Sprintf("/tmp:size=%s,exec", opts.Config.Resources.TmpfsSize),
 		"--cpus", fmt.Sprintf("%d", opts.Config.Resources.CPUs),
 		"--memory", opts.Config.Resources.Memory,
 		"-v", fmt.Sprintf("%s:%s", opts.ProjectPath, opts.ProjectPath),
@@ -48,10 +48,20 @@ func CreateContainer(cmd Commander, opts ContainerOpts) error {
 	args = append(args,
 		"-w", opts.ProjectPath,
 		"-e", "DOCKER_HOST=tcp://claudebox-socket-proxy:2375",
-		"-e", "COMPOSE_PROJECT_NAME=" + opts.ComposePrefix,
-		"-e", "CLAUDEBOX_CONTAINER_NAME=" + opts.Name,
+		"-e", "COMPOSE_PROJECT_NAME="+opts.ComposePrefix,
+		"-e", "CLAUDEBOX_CONTAINER_NAME="+opts.Name,
 		"-e", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1",
 	)
+
+	// Testcontainers support: label + env vars + host entry
+	if opts.Config.Docker.TestcontainersEnabled() {
+		args = append(args,
+			"--label", "claudebox.allow-port-publish=true",
+			"-e", "TESTCONTAINERS_HOST_OVERRIDE=host.docker.internal",
+			"-e", "TESTCONTAINERS_RYUK_DISABLED=true",
+			"--add-host=host.docker.internal:host-gateway",
+		)
+	}
 
 	// Add custom env vars
 	for k, v := range opts.Config.Env {

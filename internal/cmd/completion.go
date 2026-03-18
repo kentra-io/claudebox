@@ -7,7 +7,7 @@ import (
 
 const bashCompletion = `# Shell wrapper: allows cb to change the parent shell's directory (e.g. after worktree create).
 cb() {
-    command cb "$@"
+    command claudebox "$@"
     local ret=$?
     local _cb_chdir="/tmp/cb-chdir-$$"
     if [[ -f "$_cb_chdir" ]]; then
@@ -70,7 +70,7 @@ complete -F _cb claudebox
 
 const zshCompletion = `# Shell wrapper: allows cb to change the parent shell's directory (e.g. after worktree create).
 cb() {
-    command cb "$@"
+    command claudebox "$@"
     local ret=$?
     local _cb_chdir="/tmp/cb-chdir-$$"
     if [[ -f "$_cb_chdir" ]]; then
@@ -148,8 +148,8 @@ compdef _cb claudebox
 `
 
 const fishCompletion = `# Shell wrapper: allows cb to change the parent shell's directory (e.g. after worktree create).
-function cb --wraps=cb
-    command cb $argv
+function cb --wraps=claudebox
+    command claudebox $argv
     set -l ret $status
     set -l _cb_chdir "/tmp/cb-chdir-$fish_pid"
     if test -f "$_cb_chdir"

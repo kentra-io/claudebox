@@ -17,6 +17,17 @@ type Config struct {
 	Env          map[string]string  `yaml:"env"`
 	Claude       ClaudeConfig       `yaml:"claude"`
 	Provisioning ProvisioningConfig `yaml:"provisioning"`
+	Docker       DockerConfig       `yaml:"docker"`
+}
+
+// DockerConfig controls Docker-specific behavior for agent containers.
+type DockerConfig struct {
+	Testcontainers *bool `yaml:"testcontainers"`
+}
+
+// TestcontainersEnabled returns true when Testcontainers is explicitly set to true.
+func (d DockerConfig) TestcontainersEnabled() bool {
+	return d.Testcontainers != nil && *d.Testcontainers
 }
 
 // ProvisioningConfig controls which context elements are provisioned into agent containers.
@@ -156,6 +167,9 @@ func LoadFrom(r io.Reader) (Config, error) {
 	}
 	if overlay.Provisioning.Elements != nil {
 		cfg.Provisioning.Elements = overlay.Provisioning.Elements
+	}
+	if overlay.Docker.Testcontainers != nil {
+		cfg.Docker.Testcontainers = overlay.Docker.Testcontainers
 	}
 
 	return cfg, nil
