@@ -191,6 +191,49 @@ func TestIsRunningNotFound(t *testing.T) {
 	}
 }
 
+func TestContainerExists(t *testing.T) {
+	mock := &MockCommander{
+		Results: []MockResult{{Stdout: "abc123def\n", ExitCode: 0}},
+	}
+	if !ContainerExists(mock, "test-container") {
+		t.Fatal("expected true for existing container")
+	}
+}
+
+func TestContainerExistsNotFound(t *testing.T) {
+	mock := &MockCommander{
+		Results: []MockResult{{ExitCode: 1}},
+	}
+	if ContainerExists(mock, "missing") {
+		t.Fatal("expected false for missing container")
+	}
+}
+
+func TestStartContainer(t *testing.T) {
+	mock := &MockCommander{
+		Results: []MockResult{{ExitCode: 0}},
+	}
+	if err := StartContainer(mock, "test-container"); err != nil {
+		t.Fatal(err)
+	}
+	if len(mock.Calls) != 1 {
+		t.Fatalf("expected 1 call, got %d", len(mock.Calls))
+	}
+	args := mock.Calls[0].Args
+	if args[0] != "start" || args[1] != "test-container" {
+		t.Fatalf("expected docker start test-container, got %v", args)
+	}
+}
+
+func TestStartContainerFail(t *testing.T) {
+	mock := &MockCommander{
+		Results: []MockResult{{ExitCode: 1, Stderr: "no such container"}},
+	}
+	if err := StartContainer(mock, "missing"); err == nil {
+		t.Fatal("expected error for failed start")
+	}
+}
+
 func TestListContainersParsing(t *testing.T) {
 	mock := &MockCommander{
 		Results: []MockResult{{

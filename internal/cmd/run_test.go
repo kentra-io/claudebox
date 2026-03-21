@@ -156,6 +156,65 @@ func TestRunCommandReusesRunningContainer(t *testing.T) {
 	}
 }
 
+func TestRunCommandRestartsStoppedContainer(t *testing.T) {
+	mock := &docker.MockCommander{
+		Matchers: []docker.MockMatcher{
+			{Name: "docker", ArgPat: "image inspect", Result: docker.MockResult{ExitCode: 0}},
+			{Name: "docker", ArgPat: "network inspect", Result: docker.MockResult{ExitCode: 0}},
+			// Proxy IsRunning → true
+			{Name: "docker", ArgPat: "claudebox-socket-proxy", Result: docker.MockResult{Stdout: "true\n", ExitCode: 0}},
+			// Credentials from Keychain
+			{Name: "security", Result: docker.MockResult{
+				Stdout: `{"claudeAiOauth":{"accessToken":"tok"}}`, ExitCode: 0,
+			}},
+		},
+		Results: []docker.MockResult{
+			// Agent IsRunning → false
+			{Stdout: "false\n", ExitCode: 0},
+			// docker create fails (container already exists — stopped)
+			{ExitCode: 1, Stderr: "name is already in use"},
+			// docker start (restart the stopped container)
+			{ExitCode: 0},
+			// copyClaudeDir (tar | docker exec)
+			{ExitCode: 0},
+			// copyClaudeDir (sed settings.json rewrite)
+			{ExitCode: 0},
+			// docker exec credentials
+			{ExitCode: 0},
+			// docker exec .claude.json
+			{ExitCode: 0},
+			// idle notification hook
+			{ExitCode: 0},
+			// docker exec -it claude (interactive)
+			{ExitCode: 0},
+		},
+	}
+
+	exitCode := RunCommand(mock, config.Defaults(), testGetenv())
+	if exitCode != 0 {
+		t.Fatalf("expected exit 0, got %d", exitCode)
+	}
+
+	// Verify docker start was called (not just create)
+	hasStart := false
+	hasCreate := false
+	for _, call := range mock.Calls {
+		args := strings.Join(call.Args, " ")
+		if strings.Contains(args, "create --name") {
+			hasCreate = true
+		}
+		if len(call.Args) >= 2 && call.Args[0] == "start" && call.Args[1] != "claudebox-socket-proxy" {
+			hasStart = true
+		}
+	}
+	if !hasCreate {
+		t.Fatal("expected docker create attempt")
+	}
+	if !hasStart {
+		t.Fatal("expected docker start call for stopped container")
+	}
+}
+
 func TestRunCommandUsesProjectImage(t *testing.T) {
 	// Create a project dir with .claudebox/Dockerfile
 	tmp := t.TempDir()

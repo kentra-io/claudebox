@@ -34,5 +34,8 @@ target/
 # Temp / build cache
 .tmp/
 
+# Worktrees
+.worktrees/
+
 # Tasks
 tasks/

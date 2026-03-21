@@ -128,3 +128,14 @@ func IsRunning(cmd Commander, name string) bool {
 	stdout, _, exitCode, _ := cmd.Run("docker", "inspect", "-f", "{{.State.Running}}", name)
 	return exitCode == 0 && strings.TrimSpace(stdout) == "true"
 }
+
+// ContainerExists checks if a container exists (running or stopped).
+func ContainerExists(cmd Commander, name string) bool {
+	_, _, exitCode, _ := cmd.Run("docker", "inspect", "-f", "{{.Id}}", name)
+	return exitCode == 0
+}
+
+// StartContainer starts an existing stopped container.
+func StartContainer(cmd Commander, name string) error {
+	return runDocker(cmd, "start", name)
+}

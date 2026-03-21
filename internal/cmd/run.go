@@ -63,7 +63,7 @@ func RunCommand(cmd docker.Commander, cfg config.Config, getenv ...func(string) 
 		return 1
 	}
 
-	// 2. Create/reuse container
+	// 2. Create/reuse/restart container
 	if !agentRunning {
 		err := docker.CreateContainer(cmd, docker.ContainerOpts{
 			Name:          name,
@@ -76,8 +76,12 @@ func RunCommand(cmd docker.Commander, cfg config.Config, getenv ...func(string) 
 			Config:        cfg,
 		})
 		if err != nil {
-			fmt.Fprintf(os.Stderr, "failed to create container: %v\n", err)
-			return 1
+			// Container may already exist but be stopped (e.g. after OS restart).
+			// Try to restart it; if that also fails, report the original create error.
+			if startErr := docker.StartContainer(cmd, name); startErr != nil {
+				fmt.Fprintf(os.Stderr, "failed to create container: %v\n", err)
+				return 1
+			}
 		}
 
 		bundle := buildContextBundle(cmd, cfg, projectPath)
