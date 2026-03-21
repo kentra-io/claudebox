@@ -13,6 +13,7 @@ type ContainerOpts struct {
 	ImageName     string
 	ProjectPath   string
 	GitDir        string
+	GitRoot       string
 	Worktree      string
 	ComposePrefix string
 	NetworkName   string
@@ -36,13 +37,16 @@ func CreateContainer(cmd Commander, opts ContainerOpts) error {
 		"--tmpfs", fmt.Sprintf("/tmp:size=%s,exec", opts.Config.Resources.TmpfsSize),
 		"--cpus", fmt.Sprintf("%d", opts.Config.Resources.CPUs),
 		"--memory", opts.Config.Resources.Memory,
-		"-v", fmt.Sprintf("%s:%s", opts.ProjectPath, opts.ProjectPath),
 	}
 
-	// Mount the shared .git directory if it lives outside the project path
-	// (e.g., when running from a git worktree).
-	if opts.GitDir != "" && !strings.HasPrefix(opts.GitDir, opts.ProjectPath+"/") {
-		args = append(args, "-v", fmt.Sprintf("%s:%s", opts.GitDir, opts.GitDir))
+	// Mount strategy: when in a worktree with a known git root, mount the
+	// entire git root so the container has access to .claude/sessions/ and
+	// sibling worktrees. Otherwise mount the project path (which already
+	// contains .git for main-branch and non-git cases).
+	if opts.GitRoot != "" && opts.GitRoot != opts.ProjectPath {
+		args = append(args, "-v", fmt.Sprintf("%s:%s", opts.GitRoot, opts.GitRoot))
+	} else {
+		args = append(args, "-v", fmt.Sprintf("%s:%s", opts.ProjectPath, opts.ProjectPath))
 	}
 
 	args = append(args,
@@ -52,6 +56,14 @@ func CreateContainer(cmd Commander, opts ContainerOpts) error {
 		"-e", "CLAUDEBOX_CONTAINER_NAME="+opts.Name,
 		"-e", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1",
 	)
+
+	// Session capture env vars (only when git root is known)
+	if opts.GitRoot != "" {
+		args = append(args,
+			"-e", "CLAUDEBOX_SESSIONS_DIR="+opts.GitRoot+"/.claude/sessions",
+			"-e", "CLAUDEBOX_WORKTREE="+opts.Worktree,
+		)
+	}
 
 	// Testcontainers support: label + env vars + host entry
 	if opts.Config.Docker.TestcontainersEnabled() {

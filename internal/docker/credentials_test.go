@@ -206,6 +206,45 @@ func TestInjectIdleNotificationHookFail(t *testing.T) {
 	}
 }
 
+func TestInjectSessionCaptureHookSuccess(t *testing.T) {
+	mock := &MockCommander{
+		Results: []MockResult{
+			{ExitCode: 0}, // docker exec sh -c
+		},
+	}
+
+	err := InjectSessionCaptureHook(mock, "test-container")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(mock.Calls) != 1 {
+		t.Fatalf("expected 1 call, got %d", len(mock.Calls))
+	}
+	if mock.Calls[0].Name != "docker" {
+		t.Fatalf("expected docker call, got %q", mock.Calls[0].Name)
+	}
+	args := strings.Join(mock.Calls[0].Args, " ")
+	if !strings.Contains(args, "CLAUDEBOX_SESSIONS_DIR") {
+		t.Fatalf("script should reference CLAUDEBOX_SESSIONS_DIR: %s", args)
+	}
+}
+
+func TestInjectSessionCaptureHookFail(t *testing.T) {
+	mock := &MockCommander{
+		Results: []MockResult{
+			{ExitCode: 1, Stderr: "jq not found"},
+		},
+	}
+
+	err := InjectSessionCaptureHook(mock, "test-container")
+	if err == nil {
+		t.Fatal("expected error")
+	}
+	if !strings.Contains(err.Error(), "session capture") {
+		t.Fatalf("wrong error: %v", err)
+	}
+}
+
 func TestMCPProvisionerNoFile(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("HOME", dir)

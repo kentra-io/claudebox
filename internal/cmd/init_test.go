@@ -20,8 +20,8 @@ func TestInitCommand(t *testing.T) {
 		{
 			name:       "fresh project creates config and symlink",
 			wantExit:   0,
-			wantFiles:  []string{".claudebox/config.yaml", ".claude/skills/claudebox"},
-			wantOutput: []string{"created: ", "config.yaml", ".claude/skills/claudebox"},
+			wantFiles:  []string{".claudebox/config.yaml", ".claude/skills/claudebox", ".claude/.gitignore"},
+			wantOutput: []string{"created: ", "config.yaml", ".claude/skills/claudebox", ".gitignore"},
 		},
 		{
 			name: "already initialized skips everything",
@@ -43,6 +43,10 @@ func TestInitCommand(t *testing.T) {
 				if err := os.Symlink(target, filepath.Join(skillsDir, "claudebox")); err != nil {
 					t.Fatal(err)
 				}
+				// Pre-create .gitignore with sessions/
+				if err := os.WriteFile(filepath.Join(dir, ".claude", ".gitignore"), []byte("sessions/\n"), 0644); err != nil {
+					t.Fatal(err)
+				}
 			},
 			wantExit:   0,
 			wantOutput: []string{"skip: "},
@@ -60,6 +64,20 @@ func TestInitCommand(t *testing.T) {
 			wantExit:   0,
 			wantFiles:  []string{".claude/skills/claudebox"},
 			wantOutput: []string{"skip: ", "created: "},
+		},
+		{
+			name: "existing gitignore without sessions appends entry",
+			setup: func(t *testing.T, dir string) {
+				claudeDir := filepath.Join(dir, ".claude")
+				if err := os.MkdirAll(claudeDir, 0755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(claudeDir, ".gitignore"), []byte("*.log\n"), 0644); err != nil {
+					t.Fatal(err)
+				}
+			},
+			wantExit:   0,
+			wantOutput: []string{"updated: ", "sessions/"},
 		},
 		{
 			name:        "not a git repo prints error",
@@ -138,6 +156,15 @@ func TestInitCommand(t *testing.T) {
 				expected := filepath.Join(home, ".claude", "skills", "claudebox")
 				if target != expected {
 					t.Errorf("symlink target = %q, want %q", target, expected)
+				}
+
+				// Verify .gitignore content
+				giData, err := os.ReadFile(filepath.Join(dir, ".claude", ".gitignore"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				if string(giData) != "sessions/\n" {
+					t.Errorf(".gitignore content = %q, want %q", string(giData), "sessions/\n")
 				}
 			}
 		})

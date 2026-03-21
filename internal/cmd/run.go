@@ -32,6 +32,7 @@ func RunCommand(cmd docker.Commander, cfg config.Config, getenv ...func(string) 
 
 	worktree := naming.DetectWorktree()
 	gitDir := naming.GitCommonDir()
+	gitRoot := gitRootFromDir(gitDir)
 	name := naming.ContainerName(projectPath, worktree)
 	prefix := naming.ComposePrefix(projectPath, worktree)
 
@@ -70,6 +71,7 @@ func RunCommand(cmd docker.Commander, cfg config.Config, getenv ...func(string) 
 			ImageName:     cfg.Image,
 			ProjectPath:   projectPath,
 			GitDir:        gitDir,
+			GitRoot:       gitRoot,
 			Worktree:      worktree,
 			ComposePrefix: prefix,
 			NetworkName:   networkName,
@@ -94,6 +96,13 @@ func RunCommand(cmd docker.Commander, cfg config.Config, getenv ...func(string) 
 				fmt.Fprintf(os.Stderr, "warning: idle notification hook: %v\n", err)
 			}
 		}
+		if gitRoot != "" && cfg.Claude.SessionCaptureEnabled() {
+			sessionsDir := filepath.Join(gitRoot, ".claude", "sessions")
+			_ = os.MkdirAll(sessionsDir, 0755)
+			if err := docker.InjectSessionCaptureHook(cmd, name); err != nil {
+				fmt.Fprintf(os.Stderr, "warning: session capture hook: %v\n", err)
+			}
+		}
 	}
 
 	// 3. Start claude session
@@ -109,6 +118,15 @@ func RunCommand(cmd docker.Commander, cfg config.Config, getenv ...func(string) 
 	}
 
 	return dockerExecInteractive(cmd, name, getenv, claudeArgs...)
+}
+
+// gitRootFromDir derives the git repository root from the .git common dir path.
+// Returns "" if gitDir is empty.
+func gitRootFromDir(gitDir string) string {
+	if gitDir == "" {
+		return ""
+	}
+	return filepath.Dir(gitDir)
 }
 
 // buildContextBundle assembles the provisioners for a new container based on config.

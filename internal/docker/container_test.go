@@ -65,6 +65,11 @@ func TestCreateContainerArgs(t *testing.T) {
 		}
 	}
 
+	// No session env vars without GitRoot
+	if strings.Contains(args, "CLAUDEBOX_SESSIONS_DIR") {
+		t.Errorf("should not contain CLAUDEBOX_SESSIONS_DIR without GitRoot: %s", args)
+	}
+
 	// Verify docker start
 	startCall := mock.Calls[1]
 	if startCall.Args[0] != "start" || startCall.Args[1] != "claudebox-abc123" {
@@ -72,7 +77,7 @@ func TestCreateContainerArgs(t *testing.T) {
 	}
 }
 
-func TestCreateContainerGitDirMount(t *testing.T) {
+func TestCreateContainerGitRootMount(t *testing.T) {
 	mock := &MockCommander{
 		Results: []MockResult{
 			{ExitCode: 0}, // docker create
@@ -85,6 +90,7 @@ func TestCreateContainerGitDirMount(t *testing.T) {
 		ImageName:     "claudebox-agent:latest",
 		ProjectPath:   "/repo/.worktrees/golang",
 		GitDir:        "/repo/.git",
+		GitRoot:       "/repo",
 		Worktree:      "golang",
 		ComposePrefix: "claudebox-abc123",
 		NetworkName:   "claudebox-net",
@@ -96,15 +102,29 @@ func TestCreateContainerGitDirMount(t *testing.T) {
 	}
 
 	args := strings.Join(mock.Calls[0].Args, " ")
-	if !strings.Contains(args, "-v /repo/.worktrees/golang:/repo/.worktrees/golang") {
-		t.Errorf("missing project mount in: %s", args)
+	// Should mount the git root, not the worktree path
+	if !strings.Contains(args, "-v /repo:/repo") {
+		t.Errorf("missing git root mount in: %s", args)
 	}
-	if !strings.Contains(args, "-v /repo/.git:/repo/.git") {
-		t.Errorf("missing git dir mount in: %s", args)
+	// Should only have one -v mount
+	count := strings.Count(args, " -v ")
+	if count != 1 {
+		t.Errorf("expected 1 -v mount, got %d in: %s", count, args)
+	}
+	// Working dir should still be the worktree path
+	if !strings.Contains(args, "-w /repo/.worktrees/golang") {
+		t.Errorf("missing worktree workdir in: %s", args)
+	}
+	// Should have session env vars
+	if !strings.Contains(args, "CLAUDEBOX_SESSIONS_DIR=/repo/.claude/sessions") {
+		t.Errorf("missing CLAUDEBOX_SESSIONS_DIR in: %s", args)
+	}
+	if !strings.Contains(args, "CLAUDEBOX_WORKTREE=golang") {
+		t.Errorf("missing CLAUDEBOX_WORKTREE in: %s", args)
 	}
 }
 
-func TestCreateContainerGitDirInsideProject(t *testing.T) {
+func TestCreateContainerGitRootSameAsProject(t *testing.T) {
 	mock := &MockCommander{
 		Results: []MockResult{
 			{ExitCode: 0}, // docker create
@@ -117,6 +137,7 @@ func TestCreateContainerGitDirInsideProject(t *testing.T) {
 		ImageName:     "claudebox-agent:latest",
 		ProjectPath:   "/repo",
 		GitDir:        "/repo/.git",
+		GitRoot:       "/repo",
 		Worktree:      "main",
 		ComposePrefix: "claudebox-abc123",
 		NetworkName:   "claudebox-net",
@@ -128,10 +149,17 @@ func TestCreateContainerGitDirInsideProject(t *testing.T) {
 	}
 
 	args := strings.Join(mock.Calls[0].Args, " ")
-	// Should only have one -v mount (project path covers .git)
+	// Should only have one -v mount (git root == project path)
 	count := strings.Count(args, " -v ")
 	if count != 1 {
 		t.Errorf("expected 1 -v mount, got %d in: %s", count, args)
+	}
+	if !strings.Contains(args, "-v /repo:/repo") {
+		t.Errorf("missing project mount in: %s", args)
+	}
+	// Should have session env vars since GitRoot is set
+	if !strings.Contains(args, "CLAUDEBOX_SESSIONS_DIR=/repo/.claude/sessions") {
+		t.Errorf("missing CLAUDEBOX_SESSIONS_DIR in: %s", args)
 	}
 }
 

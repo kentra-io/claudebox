@@ -55,6 +55,8 @@ func newRunCommandMock() *docker.MockCommander {
 			{ExitCode: 0},
 			// idle notification hook
 			{ExitCode: 0},
+			// session capture hook
+			{ExitCode: 0},
 			// docker exec -it claude (interactive)
 			{ExitCode: 0},
 		},
@@ -367,6 +369,25 @@ func TestRunCommandCreateFail(t *testing.T) {
 	exitCode := RunCommand(mock, config.Defaults(), testGetenv())
 	if exitCode != 1 {
 		t.Fatalf("expected exit 1 for create failure, got %d", exitCode)
+	}
+}
+
+func TestGitRootFromDir(t *testing.T) {
+	tests := []struct {
+		name     string
+		gitDir   string
+		expected string
+	}{
+		{"empty", "", ""},
+		{"normal repo", "/repo/.git", "/repo"},
+		{"nested repo", "/home/user/projects/myapp/.git", "/home/user/projects/myapp"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := gitRootFromDir(tt.gitDir); got != tt.expected {
+				t.Fatalf("gitRootFromDir(%q) = %q, want %q", tt.gitDir, got, tt.expected)
+			}
+		})
 	}
 }
 
