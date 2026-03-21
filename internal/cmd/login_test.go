@@ -8,12 +8,11 @@ import (
 
 func TestLoginCommandProvisionExisting(t *testing.T) {
 	credJSON := `{"claudeAiOauth":{"accessToken":"test-token-123"}}`
-	authStatusJSON := `{"loggedIn":true}`
 
 	mock := &docker.MockCommander{
 		Matchers: []docker.MockMatcher{
 			{Name: "docker", ArgPat: "inspect", Result: docker.MockResult{Stdout: "true\n", ExitCode: 0}},
-			{Name: "claude", ArgPat: "auth status", Result: docker.MockResult{Stdout: authStatusJSON, ExitCode: 0}},
+			{Name: "claude", ArgPat: "auth status", Result: docker.MockResult{Stdout: `{"loggedIn":true}`, ExitCode: 0}},
 		},
 		Results: []docker.MockResult{
 			{Stdout: credJSON, ExitCode: 0}, // security find-generic-password
