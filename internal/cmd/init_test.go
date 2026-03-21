@@ -20,14 +20,17 @@ func TestInitCommand(t *testing.T) {
 		{
 			name:       "fresh project creates config and symlink",
 			wantExit:   0,
-			wantFiles:  []string{"claudebox.yaml", ".claude/skills/claudebox"},
-			wantOutput: []string{"created: ", "claudebox.yaml", ".claude/skills/claudebox"},
+			wantFiles:  []string{".claudebox/config.yaml", ".claude/skills/claudebox"},
+			wantOutput: []string{"created: ", "config.yaml", ".claude/skills/claudebox"},
 		},
 		{
 			name: "already initialized skips everything",
 			setup: func(t *testing.T, dir string) {
 				// Pre-create config
-				if err := os.WriteFile(filepath.Join(dir, "claudebox.yaml"), []byte("image: test\n"), 0644); err != nil {
+				if err := os.MkdirAll(filepath.Join(dir, ".claudebox"), 0755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(dir, ".claudebox", "config.yaml"), []byte("image: test\n"), 0644); err != nil {
 					t.Fatal(err)
 				}
 				// Pre-create symlink
@@ -47,7 +50,10 @@ func TestInitCommand(t *testing.T) {
 		{
 			name: "config exists but no symlink creates symlink only",
 			setup: func(t *testing.T, dir string) {
-				if err := os.WriteFile(filepath.Join(dir, "claudebox.yaml"), []byte("image: test\n"), 0644); err != nil {
+				if err := os.MkdirAll(filepath.Join(dir, ".claudebox"), 0755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(dir, ".claudebox", "config.yaml"), []byte("image: test\n"), 0644); err != nil {
 					t.Fatal(err)
 				}
 			},
@@ -116,7 +122,7 @@ func TestInitCommand(t *testing.T) {
 
 			// Verify config content when freshly created
 			if tt.name == "fresh project creates config and symlink" {
-				data, err := os.ReadFile(filepath.Join(dir, "claudebox.yaml"))
+				data, err := os.ReadFile(filepath.Join(dir, ".claudebox", "config.yaml"))
 				if err != nil {
 					t.Fatal(err)
 				}

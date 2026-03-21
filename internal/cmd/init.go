@@ -28,7 +28,7 @@ docker:
 `
 
 // InitCommand initializes a project for claudebox use.
-// Creates claudebox.yaml and symlinks the claudebox skill into .claude/skills/.
+// Creates .claudebox/config.yaml and symlinks the claudebox skill into .claude/skills/.
 func InitCommand() int {
 	return initCommand(execGitRoot, userHomeDir)
 }
@@ -47,8 +47,13 @@ func initCommand(getGitRoot func() (string, error), getHome func() (string, erro
 		return 1
 	}
 
-	// 1. Create claudebox.yaml at git root
-	configPath := filepath.Join(root, "claudebox.yaml")
+	// 1. Create .claudebox/config.yaml at git root
+	cbDir := filepath.Join(root, ".claudebox")
+	if err := os.MkdirAll(cbDir, 0755); err != nil {
+		fmt.Fprintf(os.Stderr, "Error: could not create %s: %v\n", cbDir, err)
+		return 1
+	}
+	configPath := filepath.Join(cbDir, "config.yaml")
 	if _, err := os.Stat(configPath); err == nil {
 		fmt.Printf("skip: %s already exists\n", configPath)
 	} else {

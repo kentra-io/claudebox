@@ -31,5 +31,8 @@ node_modules/
 target/
 .mvn/wrapper/maven-wrapper.jar
 
+# Temp / build cache
+.tmp/
+
 # Tasks
 tasks/

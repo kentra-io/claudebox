@@ -20,10 +20,13 @@ func CopyClaudeDir(cmd Commander, containerName string) error {
 		return nil // nothing to copy
 	}
 
-	// tar cf - -h -C "$HOME" .claude | docker exec -i <name> tar xf - -C /home/agent/
-	// -h dereferences symlinks so that e.g. ~/.claude/skills/ symlinks resolve to real files
+	// Copy .claude into the container, resolving symlinks so that e.g. skill
+	// symlinks (which often point outside .claude via relative paths like
+	// ../../.agents/skills/foo) become real files inside the container.
+	// We use cp -RLp to a temp dir first because macOS bsdtar -h does not
+	// reliably dereference relative symlinks that escape the archive root.
 	_, stderr, exitCode, err := cmd.Run("sh", "-c",
-		fmt.Sprintf(`tar cf - -h -C "%s" .claude | docker exec -i %s tar xf - -C /home/agent/`, home, containerName))
+		fmt.Sprintf(`tmp=$(mktemp -d) && cp -RLp "%s/.claude" "$tmp/.claude" 2>/dev/null; tar cf - -C "$tmp" .claude | docker exec -i %s tar xf - -C /home/agent/; rc=$?; rm -rf "$tmp"; exit $rc`, home, containerName))
 	if err != nil {
 		return fmt.Errorf("copy .claude failed: %w", err)
 	}
@@ -142,6 +145,22 @@ func (p *GitIdentityProvisioner) Provision(containerName string) error {
 		}
 	}
 	return nil
+}
+
+// CheckAuthStatus uses the Claude CLI to check if the host is authenticated.
+// Returns true if logged in with a valid (non-expired) token.
+func CheckAuthStatus(cmd Commander) bool {
+	stdout, _, exitCode, err := cmd.Run("claude", "auth", "status", "--json")
+	if err != nil || exitCode != 0 {
+		return false
+	}
+	var status struct {
+		LoggedIn bool `json:"loggedIn"`
+	}
+	if json.Unmarshal([]byte(strings.TrimSpace(stdout)), &status) != nil {
+		return false
+	}
+	return status.LoggedIn
 }
 
 // ProvisionKeychainCredentials extracts credentials from macOS Keychain
