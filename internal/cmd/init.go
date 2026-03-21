@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 )
 
 const configTemplate = `image: claudebox-agent:latest
@@ -20,6 +21,7 @@ claude:
   max_turns: 50
   system_prompt: ""
   idle_notification: true
+  session_capture: true
 provisioning:
   legacy_claude_dir: true
   elements: []
@@ -101,6 +103,43 @@ func initCommand(getGitRoot func() (string, error), getHome func() (string, erro
 			return 1
 		}
 		fmt.Printf("created: %s -> %s\n", symlinkPath, target)
+	}
+
+	// 4. Create .claude/.gitignore with sessions/ entry
+	gitignorePath := filepath.Join(root, ".claude", ".gitignore")
+	if _, err := os.Stat(gitignorePath); err == nil {
+		// .gitignore exists — ensure sessions/ is included
+		data, readErr := os.ReadFile(gitignorePath)
+		if readErr == nil {
+			content := string(data)
+			hasEntry := false
+			for _, line := range strings.Split(content, "\n") {
+				if strings.TrimSpace(line) == "sessions/" {
+					hasEntry = true
+					break
+				}
+			}
+			if hasEntry {
+				fmt.Printf("skip: %s already contains sessions/\n", gitignorePath)
+			} else {
+				// Append sessions/ entry
+				if len(content) > 0 && content[len(content)-1] != '\n' {
+					content += "\n"
+				}
+				content += "sessions/\n"
+				if err := os.WriteFile(gitignorePath, []byte(content), 0644); err != nil {
+					fmt.Fprintf(os.Stderr, "Error: could not update %s: %v\n", gitignorePath, err)
+					return 1
+				}
+				fmt.Printf("updated: %s (added sessions/)\n", gitignorePath)
+			}
+		}
+	} else {
+		if err := os.WriteFile(gitignorePath, []byte("sessions/\n"), 0644); err != nil {
+			fmt.Fprintf(os.Stderr, "Error: could not write %s: %v\n", gitignorePath, err)
+			return 1
+		}
+		fmt.Printf("created: %s\n", gitignorePath)
 	}
 
 	return 0

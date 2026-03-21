@@ -128,6 +128,19 @@ jq '.hooks.Stop = (.hooks.Stop // []) + [{"matcher":"","hooks":[{"type":"command
 	return nil
 }
 
+// InjectSessionCaptureHook installs a Claude Code Stop hook inside the container
+// that writes a session metadata file to $CLAUDEBOX_SESSIONS_DIR on task completion.
+func InjectSessionCaptureHook(cmd Commander, containerName string) error {
+	script := `s=/home/agent/.claude/settings.json
+mkdir -p /home/agent/.claude
+[ -f "$s" ] || echo '{}' > "$s"
+jq '.hooks.Stop = (.hooks.Stop // []) + [{"matcher":"","hooks":[{"type":"command","command":"if [ -n \"$CLAUDEBOX_SESSIONS_DIR\" ]; then mkdir -p \"$CLAUDEBOX_SESSIONS_DIR\" && echo \"{\\\"worktree\\\":\\\"$CLAUDEBOX_WORKTREE\\\",\\\"timestamp\\\":\\\"$(date -u +%Y-%m-%dT%H:%M:%SZ)\\\"}\" > \"$CLAUDEBOX_SESSIONS_DIR/$(date -u +%Y%m%d-%H%M%S)-${CLAUDEBOX_WORKTREE:-main}.json\"; fi"}]}]' "$s" > /tmp/.cb_sc && mv /tmp/.cb_sc "$s"`
+	if err := runDocker(cmd, "exec", containerName, "sh", "-c", script); err != nil {
+		return fmt.Errorf("inject session capture hook: %w", err)
+	}
+	return nil
+}
+
 // GitIdentityProvisioner copies the host's git user.name and user.email
 // into the container so commits are attributed correctly.
 type GitIdentityProvisioner struct {

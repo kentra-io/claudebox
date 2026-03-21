@@ -446,3 +446,43 @@ image: custom:latest
 		t.Fatalf("cpus should remain default, got %d", cfg.Resources.CPUs)
 	}
 }
+
+func TestSessionCaptureEnabled(t *testing.T) {
+	tests := []struct {
+		name     string
+		config   ClaudeConfig
+		expected bool
+	}{
+		{"nil (default)", ClaudeConfig{}, true},
+		{"explicit true", ClaudeConfig{SessionCapture: boolPtr(true)}, true},
+		{"explicit false", ClaudeConfig{SessionCapture: boolPtr(false)}, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := tt.config.SessionCaptureEnabled(); got != tt.expected {
+				t.Fatalf("SessionCaptureEnabled() = %v, want %v", got, tt.expected)
+			}
+		})
+	}
+}
+
+func TestLoadFromSessionCaptureFalse(t *testing.T) {
+	yaml := `
+claude:
+  session_capture: false
+`
+	cfg, err := LoadFrom(strings.NewReader(yaml))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Claude.SessionCaptureEnabled() {
+		t.Fatal("SessionCaptureEnabled() should be false when explicitly set to false")
+	}
+}
+
+func TestSessionCaptureDefaultTrue(t *testing.T) {
+	cfg := Defaults()
+	if !cfg.Claude.SessionCaptureEnabled() {
+		t.Fatal("SessionCaptureEnabled() should be true in defaults")
+	}
+}
