@@ -192,6 +192,57 @@ func TestCopyClaudeDirTarFail(t *testing.T) {
 	}
 }
 
+func TestSedEscape(t *testing.T) {
+	tests := []struct {
+		input, want string
+	}{
+		{"/Users/jony", "/Users/jony"},
+		{"/home/user.name", `/home/user\.name`},
+		{`/home/user\dir`, `/home/user\\dir`},
+		{"/home/user|root", `/home/user\|root`},
+		{"/home/$user", `/home/\$user`},
+		{"/home/user*", `/home/user\*`},
+		{"/home/[user]", `/home/\[user]`},
+		{"/home/^user", `/home/\^user`},
+	}
+	for _, tt := range tests {
+		got := sedEscape(tt.input)
+		if got != tt.want {
+			t.Errorf("sedEscape(%q) = %q, want %q", tt.input, got, tt.want)
+		}
+	}
+}
+
+func TestCopyClaudeDirSpecialCharsInHome(t *testing.T) {
+	dir := t.TempDir()
+	// Create a subdirectory with sed metacharacters
+	specialHome := filepath.Join(dir, "user.name")
+	os.MkdirAll(specialHome, 0o755)
+	t.Setenv("HOME", specialHome)
+
+	claudeDir := filepath.Join(specialHome, ".claude")
+	os.MkdirAll(claudeDir, 0o755)
+	os.WriteFile(filepath.Join(claudeDir, "settings.json"), []byte(`{}`), 0o644)
+
+	mock := &MockCommander{
+		Results: []MockResult{
+			{ExitCode: 0}, // sh -c tar
+			{ExitCode: 0}, // docker exec sed
+		},
+	}
+
+	err := CopyClaudeDir(mock, "test-container")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Verify the sed pattern escapes the dot
+	sedArgs := strings.Join(mock.Calls[1].Args, " ")
+	if !strings.Contains(sedArgs, `user\.name`) {
+		t.Fatalf("sed pattern should escape dot in home path: %s", sedArgs)
+	}
+}
+
 func TestCopyClaudeDirNoDir(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("HOME", dir)

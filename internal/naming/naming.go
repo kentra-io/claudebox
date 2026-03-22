@@ -68,6 +68,19 @@ func ProjectImageName(projectPath string) string {
 	return "claudebox-project-" + fmt.Sprintf("%x", h)[:12] + ":latest"
 }
 
+// CanonicalProjectRoot resolves a project path to the git repository root.
+// In a worktree, .claudebox/ is checked out locally, so FindClaudeboxDir
+// returns the worktree path instead of the git root. This function ensures
+// all worktrees resolve to the same canonical root for image naming.
+// Falls back to the input path if not in a git repo.
+func CanonicalProjectRoot(projectRoot string) string {
+	gitCommon := GitCommonDirIn(projectRoot)
+	if gitCommon == "" {
+		return projectRoot
+	}
+	return filepath.Dir(gitCommon)
+}
+
 func detectFromPaths(gitRoot, cwd string) string {
 	if cwd == gitRoot {
 		return "main"

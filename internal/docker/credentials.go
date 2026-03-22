@@ -9,6 +9,21 @@ import (
 	"time"
 )
 
+// sedEscape escapes a string for use as a literal in a sed s||| pattern.
+// Escapes the pipe delimiter, backslashes, and BRE metacharacters.
+func sedEscape(s string) string {
+	r := strings.NewReplacer(
+		`\`, `\\`,
+		`|`, `\|`,
+		`.`, `\.`,
+		`*`, `\*`,
+		`[`, `\[`,
+		`^`, `\^`,
+		`$`, `\$`,
+	)
+	return r.Replace(s)
+}
+
 // CopyClaudeDir copies ~/.claude into the container via tar.
 func CopyClaudeDir(cmd Commander, containerName string) error {
 	home, err := os.UserHomeDir()
@@ -26,8 +41,12 @@ func CopyClaudeDir(cmd Commander, containerName string) error {
 	// ../../.agents/skills/foo) become real files inside the container.
 	// We use cp -RLp to a temp dir first because macOS bsdtar -h does not
 	// reliably dereference relative symlinks that escape the archive root.
+	//
+	// Home and container name are passed as positional args ($1, $2) to avoid
+	// shell injection from paths containing metacharacters.
 	_, stderr, exitCode, err := cmd.Run("sh", "-c",
-		fmt.Sprintf(`tmp=$(mktemp -d) && cp -RLp "%s/.claude" "$tmp/.claude" 2>/dev/null; tar cf - -C "$tmp" .claude | docker exec -i %s tar xf - -C /home/agent/; rc=$?; rm -rf "$tmp"; exit $rc`, home, containerName))
+		`tmp=$(mktemp -d) && cp -RLp "$1/.claude" "$tmp/.claude" 2>/dev/null; docker exec "$2" mkdir -p /home/agent/.claude && tar cf - -C "$tmp" .claude | docker exec -i "$2" tar --no-same-owner -xf - -C /home/agent/; rc=$?; rm -rf "$tmp"; exit $rc`,
+		"--", home, containerName)
 	if err != nil {
 		return fmt.Errorf("copy .claude failed: %w", err)
 	}
@@ -35,10 +54,13 @@ func CopyClaudeDir(cmd Commander, containerName string) error {
 		return fmt.Errorf("copy .claude exited %d: %s", exitCode, stderr)
 	}
 
-	// Rewrite hardcoded host home paths in settings.json so hooks resolve inside the container
+	// Rewrite hardcoded host home paths in settings.json so hooks resolve
+	// inside the container. The home path is escaped for sed to prevent
+	// regex metacharacters from being interpreted.
 	settingsPath := "/home/agent/.claude/settings.json"
+	escaped := sedEscape(home)
 	_, _, exitCode, err = cmd.Run("docker", "exec", containerName,
-		"sed", "-i", fmt.Sprintf(`s|%s|/home/agent|g`, home), settingsPath)
+		"sed", "-i", fmt.Sprintf(`s|%s|/home/agent|g`, escaped), settingsPath)
 	if err != nil || exitCode != 0 {
 		// Non-fatal: settings.json may not exist
 		return nil
@@ -72,27 +94,27 @@ type MCPProvisioner struct {
 func (p *MCPProvisioner) Provision(name string) error {
 	home, err := os.UserHomeDir()
 	if err != nil {
-		return nil
+		return nil // noop: cannot determine home
 	}
 
 	data, err := os.ReadFile(filepath.Join(home, ".claude.json"))
 	if err != nil {
-		return nil // file absent, noop
+		return nil // noop: file absent
 	}
 
 	var hostClaude map[string]interface{}
 	if err := json.Unmarshal(data, &hostClaude); err != nil {
-		return nil // malformed, skip
+		return nil // noop: malformed JSON, nothing to extract
 	}
 
 	mcpServers, ok := hostClaude["mcpServers"].(map[string]interface{})
 	if !ok {
-		return nil // no mcpServers section
+		return nil // noop: no mcpServers section
 	}
 
 	projectEntry, ok := mcpServers[p.ProjectPath]
 	if !ok {
-		return nil // no entry for this project
+		return nil // noop: no entry for this project
 	}
 
 	reconstructed := map[string]interface{}{
@@ -170,6 +192,7 @@ func (p *GitIdentityProvisioner) Provision(containerName string) error {
 		if exitCode == 0 {
 			val = strings.TrimSpace(val)
 			if val != "" {
+				// Best-effort: git identity is optional, failure is non-fatal
 				_ = runDocker(p.Cmd, "exec", containerName, "git", "config", key, val)
 			}
 		}
@@ -196,11 +219,11 @@ func CheckAuthStatus(cmd Commander) bool {
 // ProvisionKeychainCredentials extracts credentials from macOS Keychain
 // and writes them into the container.
 func ProvisionKeychainCredentials(cmd Commander, containerName string) error {
-	// Extract from macOS Keychain
+	// Extract from macOS Keychain (requires macOS with 'security' CLI)
 	stdout, _, exitCode, err := cmd.Run("security", "find-generic-password",
 		"-s", "Claude Code-credentials", "-w")
 	if err != nil || exitCode != 0 {
-		return fmt.Errorf("failed to read credentials from macOS Keychain. Make sure you are logged in: claude auth login")
+		return fmt.Errorf("failed to read credentials from Keychain (requires macOS). Make sure you are logged in: claude auth login")
 	}
 
 	credentials := stdout
@@ -230,11 +253,12 @@ func ProvisionKeychainCredentials(cmd Commander, containerName string) error {
 	// Write .credentials.json into container
 	if err := runDockerWithInput(cmd, credentials,
 		"exec", "-i", containerName,
-		"sh", "-c", "cat > /home/agent/.claude/.credentials.json && chmod 600 /home/agent/.claude/.credentials.json"); err != nil {
+		"sh", "-c", "mkdir -p /home/agent/.claude && cat > /home/agent/.claude/.credentials.json && chmod 600 /home/agent/.claude/.credentials.json"); err != nil {
 		return fmt.Errorf("failed to provision credentials into container: %w", err)
 	}
 
 	// Write .claude.json (onboarding marker)
+	// json.MarshalIndent cannot fail on a simple map[string]bool literal
 	claudeJSON, _ := json.MarshalIndent(map[string]bool{"hasCompletedOnboarding": true}, "", "  ")
 	if err := runDockerWithInput(cmd, string(claudeJSON),
 		"exec", "-i", containerName,

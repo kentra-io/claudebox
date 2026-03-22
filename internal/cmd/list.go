@@ -33,7 +33,10 @@ func ListCommand(cmd docker.Commander, out ...io.Writer) int {
 	for _, c := range containers {
 		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\n", c.Name, c.Status, c.ProjectPath, c.Worktree)
 	}
-	tw.Flush()
+	if err := tw.Flush(); err != nil {
+		fmt.Fprintf(os.Stderr, "failed to write output: %v\n", err)
+		return 1
+	}
 
 	return 0
 }

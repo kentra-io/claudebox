@@ -8,6 +8,7 @@ import (
 	"kentra.io/claudebox/internal/cmd"
 	"kentra.io/claudebox/internal/config"
 	"kentra.io/claudebox/internal/docker"
+	"kentra.io/claudebox/internal/naming"
 )
 
 const helpText = `claudebox — run Claude Code in sandboxed Docker containers
@@ -88,10 +89,14 @@ func run(args []string) int {
 		if projectRoot, found := config.FindClaudeboxDir(""); found {
 			dockerfile := filepath.Join(projectRoot, ".claudebox", "Dockerfile")
 			if _, err := os.Stat(dockerfile); err == nil {
-				return cmd.BuildProjectImageCommand(realCmd(), projectRoot)
+				return cmd.BuildProjectImageCommand(realCmd(), naming.CanonicalProjectRoot(projectRoot))
 			}
 		}
-		root := findClaudeboxRoot()
+		root, found := findClaudeboxRoot()
+		if !found {
+			fmt.Fprintln(os.Stderr, "Nothing to build. To build a project-specific image, create .claudebox/Dockerfile.\nTo build base images, run 'cb build' from the claudebox source tree.")
+			return 1
+		}
 		return cmd.BuildCommand(realCmd(), root)
 
 	case "worktree", "wt":
@@ -135,26 +140,26 @@ func realCmd() docker.Commander {
 // findClaudeboxRoot returns the directory containing this binary's source.
 // For development: walk up from cwd looking for proxy/ and container/ dirs.
 // For installed binary: use the binary's own directory.
-func findClaudeboxRoot() string {
+func findClaudeboxRoot() (string, bool) {
 	// Try from binary location first
 	exe, err := os.Executable()
 	if err == nil {
 		dir := filepath.Dir(exe)
 		if isClaudeboxRoot(dir) {
-			return dir
+			return dir, true
 		}
 	}
 
 	// Walk up from cwd
 	cwd, err := os.Getwd()
 	if err != nil {
-		return "."
+		return "", false
 	}
 
 	dir := cwd
 	for {
 		if isClaudeboxRoot(dir) {
-			return dir
+			return dir, true
 		}
 		parent := filepath.Dir(dir)
 		if parent == dir {
@@ -163,7 +168,7 @@ func findClaudeboxRoot() string {
 		dir = parent
 	}
 
-	return cwd
+	return "", false
 }
 
 func isClaudeboxRoot(dir string) bool {

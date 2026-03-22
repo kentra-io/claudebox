@@ -78,9 +78,11 @@ env:
   NODE_ENV: development
 
 claude:
-  model: sonnet
+  model: opus
   max_turns: 50
   system_prompt: ""
+  idle_notification: true
+  session_capture: true
 ```
 
 ## Commands
@@ -93,7 +95,10 @@ claude:
 | `cb list` | `cb ls` | List all claudebox containers |
 | `cb destroy [name]` | `cb rm` | Remove a container (default: current project) |
 | `cb build` | | Build proxy + agent Docker images |
+| `cb init` | | Initialize project (`.claudebox/config.yaml` + skill symlink) |
+| `cb login` | | Re-provision credentials into the running container |
 | `cb worktree create <branch>` | `cb wt` | Create a git worktree with its own container |
+| `cb completion [shell]` | | Print shell completion script (bash, zsh, fish) |
 
 ## Architecture
 

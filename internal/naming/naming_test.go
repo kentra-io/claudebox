@@ -100,6 +100,14 @@ func TestProjectImageNameDifferentPaths(t *testing.T) {
 	}
 }
 
+func TestCanonicalProjectRootNonGit(t *testing.T) {
+	// Outside a git repo, falls back to input path
+	got := CanonicalProjectRoot("/tmp/not-a-repo")
+	if got != "/tmp/not-a-repo" {
+		t.Fatalf("expected fallback to input, got %q", got)
+	}
+}
+
 func TestDetectFromPaths(t *testing.T) {
 	tests := []struct {
 		gitRoot, cwd, want string

@@ -1,3 +1,7 @@
+---
+description: "Claudebox sandboxed Docker environment. Use when: installing system packages or runtimes (Java, Python, databases, native libs), encountering 'command not found' or missing dependency errors, Docker port binding or socket errors, or compose networking issues. System packages MUST go in .claudebox/Dockerfile, not installed at runtime."
+---
+
 # Claudebox Environment
 
 You are running inside a **claudebox** container — a sandboxed Docker environment for Claude Code agents.
@@ -60,9 +64,27 @@ Each git worktree gets its own isolated container:
 
 Claudebox records session transcripts to `.claude/sessions/` on task completion. This directory is `.gitignore`d and should not be committed. Sessions are stored as `.jsonl` files with a metadata header line followed by the raw Claude Code session transcript.
 
+## Installing System Packages
+
+If you need OS-level packages (JDK, Python runtime, system libraries, native compilers, etc.), do **not** install them at runtime with `apt-get`. Instead, add them to the project's `.claudebox/Dockerfile`:
+
+```Dockerfile
+FROM claudebox-agent:latest
+
+RUN apt-get update && apt-get install -y \
+    openjdk-21-jdk \
+    postgresql-client
+```
+
+Run `cb build` on the host to rebuild the image, then `cb rm && cb run` to start a fresh container.
+
+**User-space tools** (pip packages, npm packages, cargo crates used as libraries) can be installed normally at runtime — no Dockerfile change needed.
+
 ## When to Use This Knowledge
 
+- When you need to install system packages, runtimes, or native dependencies (Java, Python, Ruby, Go, databases, system libraries, etc.) — these MUST go in the `.claudebox/Dockerfile`, not installed at runtime
 - When you detect you're inside a claudebox container (check for `CLAUDEBOX_CONTAINER_NAME` env var)
+- When encountering "command not found" or missing runtime/compiler errors
 - Docker errors related to port binding or socket access
 - Compose networking or cross-container communication questions
 - Questions about available tools or environment capabilities

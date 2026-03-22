@@ -17,6 +17,7 @@ import (
 // a child process to change the parent shell's working directory.
 func writeChdirHint(dir string) {
 	path := filepath.Join(os.TempDir(), fmt.Sprintf("cb-chdir-%d", os.Getppid()))
+	// Best-effort: shell wrapper reads this to cd into the worktree
 	_ = os.WriteFile(path, []byte(dir), 0600)
 }
 

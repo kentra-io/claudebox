@@ -25,7 +25,15 @@ func BuildCommand(cmd docker.Commander, claudeboxRoot string) int {
 }
 
 // BuildProjectImageCommand builds a project-specific Docker image from .claudebox/Dockerfile.
+// It first verifies that base images (claudebox-agent, claudebox-socket-proxy) are present,
+// since the project Dockerfile typically inherits FROM claudebox-agent:latest.
 func BuildProjectImageCommand(cmd docker.Commander, projectRoot string) int {
+	for _, base := range []string{"claudebox-agent:latest", "claudebox-socket-proxy:latest"} {
+		if err := docker.EnsureImage(cmd, base); err != nil {
+			fmt.Fprintf(os.Stderr, "Base %s\nRun 'make install' in the claudebox repo to build base images.\n", err)
+			return 1
+		}
+	}
 	imageName := naming.ProjectImageName(projectRoot)
 	dockerfile := filepath.Join(projectRoot, ".claudebox", "Dockerfile")
 	if err := docker.BuildImage(cmd, projectRoot, dockerfile, imageName); err != nil {

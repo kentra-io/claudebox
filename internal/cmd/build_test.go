@@ -18,6 +18,8 @@ func TestBuildProjectImageCommand(t *testing.T) {
 
 	mock := &docker.MockCommander{
 		Results: []docker.MockResult{
+			{ExitCode: 0}, // image inspect claudebox-agent
+			{ExitCode: 0}, // image inspect claudebox-socket-proxy
 			{ExitCode: 0}, // docker build
 		},
 	}
@@ -26,11 +28,19 @@ func TestBuildProjectImageCommand(t *testing.T) {
 	if exitCode != 0 {
 		t.Fatalf("expected exit 0, got %d", exitCode)
 	}
-	if len(mock.Calls) != 1 {
-		t.Fatalf("expected 1 build call, got %d", len(mock.Calls))
+	if len(mock.Calls) != 3 {
+		t.Fatalf("expected 3 calls (2 inspect + 1 build), got %d", len(mock.Calls))
 	}
 
-	args := strings.Join(mock.Calls[0].Args, " ")
+	// First two calls should be image inspects
+	for i, base := range []string{"claudebox-agent:latest", "claudebox-socket-proxy:latest"} {
+		args := strings.Join(mock.Calls[i].Args, " ")
+		if !strings.Contains(args, "image inspect") || !strings.Contains(args, base) {
+			t.Fatalf("call %d should inspect %s: %s", i, base, args)
+		}
+	}
+
+	args := strings.Join(mock.Calls[2].Args, " ")
 	expectedImage := naming.ProjectImageName(tmp)
 	if !strings.Contains(args, expectedImage) {
 		t.Fatalf("build call should use project image %q: %s", expectedImage, args)

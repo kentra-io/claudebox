@@ -19,7 +19,7 @@ func RunCommand(cmd docker.Commander, cfg config.Config, getenv ...func(string) 
 	if cfg.Image == config.Defaults().Image {
 		if projectRoot, found := config.FindClaudeboxDir(""); found {
 			if _, err := os.Stat(filepath.Join(projectRoot, ".claudebox", "Dockerfile")); err == nil {
-				cfg.Image = naming.ProjectImageName(projectRoot)
+				cfg.Image = naming.ProjectImageName(naming.CanonicalProjectRoot(projectRoot))
 			}
 		}
 	}
@@ -98,7 +98,9 @@ func RunCommand(cmd docker.Commander, cfg config.Config, getenv ...func(string) 
 		}
 		if gitRoot != "" && cfg.Claude.SessionCaptureEnabled() {
 			sessionsDir := filepath.Join(gitRoot, ".claude", "sessions")
-			_ = os.MkdirAll(sessionsDir, 0755)
+			if err := os.MkdirAll(sessionsDir, 0755); err != nil {
+				fmt.Fprintf(os.Stderr, "warning: create sessions dir: %v\n", err)
+			}
 			if err := docker.InjectSessionCaptureHook(cmd, name); err != nil {
 				fmt.Fprintf(os.Stderr, "warning: session capture hook: %v\n", err)
 			}
@@ -130,8 +132,11 @@ func gitRootFromDir(gitDir string) string {
 }
 
 // buildContextBundle assembles the provisioners for a new container based on config.
-// In legacy mode (default): copies ~/.claude wholesale, then provisions credentials.
-// In non-legacy mode: provisions credentials, then runs element-specific provisioners.
+//
+// Ordering matters: in legacy mode, CopyClaudeDir runs first (optional) so that
+// ~/.claude is available before ProvisionKeychainCredentials overwrites
+// .credentials.json with fresh keychain data. In non-legacy mode, credentials
+// come first since there is no wholesale copy to seed the directory.
 func buildContextBundle(cmd docker.Commander, cfg config.Config, projectPath string) *docker.ContextBundle {
 	b := new(docker.ContextBundle)
 

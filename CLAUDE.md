@@ -31,6 +31,16 @@ make test-e2e       # Full (requires Docker + Claude auth)
 8. Pass the variadic `getenv` parameter through commands that call `termEnvArgs` (`RunCommand`, `ShellCommand`, `AttachCommand`). In tests, pass an explicit lookup function instead of using `os.Setenv`/`init()` hacks. The parameter defaults to `os.Getenv` in production.
 9. Commands that write to stdout should accept an optional `io.Writer` parameter (variadic, defaults to `os.Stdout`) so tests can capture output via `bytes.Buffer` instead of manipulating `os.Stdout` with pipes.
 
+### Error Handling Policy
+- **Required provisioners**: return wrapped errors. Never silently return nil on failure.
+- **Optional provisioners**: print warning to stderr, return nil.
+- **Infra setup** (mkdir, temp files): log warning to stderr, don't block.
+- Never use bare `_ =` without a comment explaining why the error is safe to ignore.
+
+### Shell Safety
+- Never interpolate variables into `sh -c` strings. Use positional args (`$1`, `$2`) or `Commander.Run` with discrete arguments.
+- Never interpolate user-controlled values into `sed`/`awk` patterns. Escape or use Go-side string replacement.
+
 ### Definition of Done
 - [ ] `make test` passes
 - [ ] `make build` succeeds
@@ -42,45 +52,6 @@ Three independent build targets with separate `go.mod` files:
 - **Root** (`kentra.io/claudebox`): the `cb` CLI binary, single dep `gopkg.in/yaml.v3`
 - **`proxy/`** (`claudebox-proxy-patches`): fork of wollomatic/socket-proxy, compiled inside Docker (not locally)
 - **`test/e2e/`** (`claudebox/e2e`): E2E test suite
-
-### Directory
-
-```
-main.go                        # Entrypoint: arg parsing, command dispatch
-go.mod / go.sum                # Module: kentra.io/claudebox (single dep: gopkg.in/yaml.v3)
-Makefile                       # build, test, test-e2e, images, install, clean
-claudebox.example.yaml         # Example config template
-internal/
-  config/config.go             # Config struct, Load, LoadFrom, defaults, YAML merge
-  docker/client.go             # Commander interface (abstracts exec.Command) + MockCommander
-  docker/container.go          # CreateContainer, DestroyContainer, ListContainers, IsRunning
-  docker/proxy.go              # EnsureSocketProxy (exact regex flags)
-  docker/network.go            # EnsureNetwork
-  docker/image.go              # EnsureImage, BuildImage
-  docker/credentials.go        # CopyClaudeDir, ProvisionKeychainCredentials, MCPProvisioner, GitIdentityProvisioner, InjectIdleNotificationHook
-  docker/provisioner.go        # Provisioner interface, ContextBundle (required/optional sequencing)
-  docker/helpers.go            # runDocker, runDockerWithInput convenience wrappers
-  naming/naming.go             # ContainerName, ComposePrefix, ProjectImageName, DetectWorktree, GitCommonDir
-  cmd/cmd.go                   # Command dispatcher
-  cmd/run.go                   # RunCommand orchestration
-  cmd/shell.go                 # ShellCommand
-  cmd/attach.go                # AttachCommand
-  cmd/list.go                  # ListCommand
-  cmd/destroy.go               # DestroyCommand
-  cmd/build.go                 # BuildCommand, BuildProjectImageCommand
-  cmd/init.go                  # InitCommand (project setup)
-  cmd/login.go                 # LoginCommand (credential provisioning)
-  cmd/worktree.go              # WorktreeCommand (create, ls, merge, rm, prune)
-  cmd/completion.go            # CompletionCommand (bash, zsh, fish)
-proxy/                         # Go patches for wollomatic/socket-proxy (separate go.mod, built in Docker)
-container/                     # Agent Dockerfile + bridge scripts
-test/e2e/                      # Go E2E tests (separate go.mod)
-examples/                      # Example projects (docker-compose, testcontainers-spring-boot)
-docs/                          # User guides (docker-compose.md, testcontainers.md)
-scripts/                       # Build utilities (build.sh)
-skills/                        # Claude Code skill (SKILL.md)
-todo/                          # Future work (host-isolation.md)
-```
 
 ### CLI dispatch flow
 
@@ -148,6 +119,7 @@ type Provisioner interface {
 - `MCPProvisioner`: selectively copies project-specific MCP server config from host `~/.claude.json`
 - `GitIdentityProvisioner`: copies host git `user.name` and `user.email` into container
 - `InjectIdleNotificationHook`: installs Claude Code Stop hook that writes terminal bell (`\a`) on task completion
+- `InjectSessionCaptureHook`: installs Claude Code Stop hook that copies session transcripts to `.claude/sessions/`
 
 ### Socket proxy (`proxy/` → `claudebox-socket-proxy:latest`)
 
@@ -197,7 +169,7 @@ image: claudebox-agent:latest
 resources: { cpus: 2, memory: 8g, tmpfs_size: 2g }
 network: { expose_host_ports: [] }
 env: {}
-claude: { model: opus, max_turns: 50, system_prompt: "", idle_notification: true }
+claude: { model: opus, max_turns: 50, system_prompt: "", idle_notification: true, session_capture: true }
 provisioning: { legacy_claude_dir: true, elements: [] }
 docker: { testcontainers: false }
 ```
