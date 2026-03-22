@@ -81,6 +81,42 @@ func TestProvisionKeychainMissingToken(t *testing.T) {
 	}
 }
 
+func TestProvisionKeychainExpiredToken(t *testing.T) {
+	credJSON := `{"claudeAiOauth":{"accessToken":"test-token-123","expiresAt":"2020-01-01T00:00:00Z"}}`
+	mock := &MockCommander{
+		Results: []MockResult{
+			{Stdout: credJSON, ExitCode: 0},
+		},
+	}
+
+	err := ProvisionKeychainCredentials(mock, "test-container")
+	if err == nil {
+		t.Fatal("expected error for expired token")
+	}
+	if !strings.Contains(err.Error(), "expired") {
+		t.Fatalf("wrong error: %v", err)
+	}
+}
+
+func TestProvisionKeychainValidExpiry(t *testing.T) {
+	credJSON := `{"claudeAiOauth":{"accessToken":"test-token-123","expiresAt":"2099-01-01T00:00:00Z"}}`
+	mock := &MockCommander{
+		Results: []MockResult{
+			{Stdout: credJSON, ExitCode: 0}, // security find-generic-password
+			{ExitCode: 0},                   // docker exec (credentials.json)
+			{ExitCode: 0},                   // docker exec (.claude.json)
+		},
+	}
+
+	err := ProvisionKeychainCredentials(mock, "test-container")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(mock.Calls) != 3 {
+		t.Fatalf("expected 3 calls, got %d", len(mock.Calls))
+	}
+}
+
 func TestProvisionKeychainExtractionFails(t *testing.T) {
 	mock := &MockCommander{
 		Results: []MockResult{
@@ -226,6 +262,14 @@ func TestInjectSessionCaptureHookSuccess(t *testing.T) {
 	args := strings.Join(mock.Calls[0].Args, " ")
 	if !strings.Contains(args, "CLAUDEBOX_SESSIONS_DIR") {
 		t.Fatalf("script should reference CLAUDEBOX_SESSIONS_DIR: %s", args)
+	}
+	// Should contain the JSONL copy logic (find newest .jsonl and cat it)
+	if !strings.Contains(args, ".jsonl") {
+		t.Fatalf("script should contain .jsonl copy logic: %s", args)
+	}
+	// Should write metadata header + transcript into a single file (cat >> )
+	if !strings.Contains(args, "cat") {
+		t.Fatalf("script should cat session transcript into output file: %s", args)
 	}
 }
 

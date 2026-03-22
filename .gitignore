@@ -39,3 +39,6 @@ target/
 
 # Tasks
 tasks/
+
+# Claude sessions
+.claude/sessions/

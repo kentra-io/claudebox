@@ -56,6 +56,10 @@ Each git worktree gets its own isolated container:
 - **`/tmp`** is a size-limited tmpfs (default 2GB)
 - **No privileged containers** — `--privileged` is blocked
 
+## Session Capture
+
+Claudebox records session transcripts to `.claude/sessions/` on task completion. This directory is `.gitignore`d and should not be committed. Sessions are stored as `.jsonl` files with a metadata header line followed by the raw Claude Code session transcript.
+
 ## When to Use This Knowledge
 
 - When you detect you're inside a claudebox container (check for `CLAUDEBOX_CONTAINER_NAME` env var)
