@@ -64,6 +64,52 @@ Each git worktree gets its own isolated container:
 
 Claudebox records session transcripts to `.claude/sessions/` on task completion. This directory is `.gitignore`d and should not be committed. Sessions are stored as `.jsonl` files with a metadata header line followed by the raw Claude Code session transcript.
 
+## Testcontainers
+
+[Testcontainers](https://testcontainers.com/) requires port publishing, which claudebox strips by default. To enable it, the **host user** must add this to their `claudebox.yaml`:
+
+```yaml
+docker:
+  testcontainers: true
+```
+
+Then rebuild: `cb rm && cb run`.
+
+### What this enables
+
+- Port publishing is allowed for this agent (via `claudebox.allow-port-publish=true` label)
+- `TESTCONTAINERS_HOST_OVERRIDE=host.docker.internal` — tells testcontainers to connect via the host bridge instead of `localhost`
+- `TESTCONTAINERS_RYUK_DISABLED=true` — Ryuk cleanup sidecar is unnecessary (claudebox manages lifecycle) and can conflict with the socket proxy
+
+### How to check if testcontainers is enabled
+
+```bash
+# These env vars are present when testcontainers mode is active:
+echo $TESTCONTAINERS_HOST_OVERRIDE    # should be "host.docker.internal"
+echo $TESTCONTAINERS_RYUK_DISABLED    # should be "true"
+```
+
+If these are not set, testcontainers will fail with port binding or connection errors. Ask the user to enable `docker.testcontainers: true` in their `claudebox.yaml` on the host.
+
+### Supported languages
+
+All testcontainers implementations work (Java, Node.js, Go, Python, .NET) — they all use the same Docker API and respect the same environment variables.
+
+### Docker API version (Java)
+
+Docker Engine 29+ requires API version >= 1.44, but docker-java (used by testcontainers 1.x) defaults to 1.32. Fix by creating `src/test/resources/docker-java.properties`:
+
+```properties
+api.version=1.44
+```
+
+### Limitations
+
+- **No privileged containers** — blocked regardless of testcontainers config
+- **No host network mode** — containers must use bridge networking
+- **Port collisions** — parallel agents may conflict on fixed host ports; use random port allocation (testcontainers default)
+- **Bind mounts** — must be within the project directory; prefer Docker volumes (testcontainers default)
+
 ## Installing System Packages
 
 If you need OS-level packages (JDK, Python runtime, system libraries, native compilers, etc.), do **not** install them at runtime with `apt-get`. Instead, add them to the project's `.claudebox/Dockerfile`:
