@@ -12,11 +12,15 @@ import (
 	"time"
 )
 
-var cbPath string
+var (
+	cbPath        string
+	claudeboxRoot string
+)
 
 func TestMain(m *testing.M) {
 	// Resolve claudebox root (we're in claudebox/test/e2e/)
-	claudeboxRoot, err := filepath.Abs(filepath.Join("..", ".."))
+	var err error
+	claudeboxRoot, err = filepath.Abs(filepath.Join("..", ".."))
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "failed to resolve claudebox root: %v\n", err)
 		os.Exit(1)
@@ -32,6 +36,21 @@ func TestMain(m *testing.M) {
 	if err := build.Run(); err != nil {
 		fmt.Fprintf(os.Stderr, "failed to build CLI: %v\n", err)
 		os.Exit(1)
+	}
+
+	// Verify base Docker images exist (proxy + agent).
+	// These must be pre-built via `make images` — we don't build them here
+	// because the claudebox root has .claudebox/Dockerfile which causes
+	// `cb build` to build the project image, and building directly with
+	// `docker build` would produce host-arch images instead of amd64.
+	fmt.Println("==> Checking base Docker images...")
+	for _, img := range []string{"claudebox-socket-proxy:latest", "claudebox-agent:latest"} {
+		check := exec.Command("docker", "image", "inspect", img)
+		if err := check.Run(); err != nil {
+			fmt.Fprintf(os.Stderr, "base image %s not found — run 'make images' first\n", img)
+			os.Exit(1)
+		}
+		fmt.Printf("  %s: OK\n", img)
 	}
 
 	// Clean up before tests
@@ -165,4 +184,43 @@ func managedContainersAll(t *testing.T) []string {
 		return nil
 	}
 	return strings.Split(out, "\n")
+}
+
+// cbFrom runs the claudebox CLI with CWD set to the given directory.
+// Used by example tests that need cb to pick up a specific claudebox.yaml.
+func cbFrom(dir string, args ...string) (stdout, stderr string, exitCode int) {
+	cmd := exec.Command(cbPath, args...)
+	cmd.Dir = dir
+	cmd.Stdin = nil
+
+	var outBuf, errBuf bytes.Buffer
+	cmd.Stdout = &outBuf
+	cmd.Stderr = &errBuf
+
+	runErr := cmd.Run()
+	exitCode = 0
+	if runErr != nil {
+		if exitErr, ok := runErr.(*exec.ExitError); ok {
+			exitCode = exitErr.ExitCode()
+		} else {
+			exitCode = 1
+		}
+	}
+
+	return outBuf.String(), errBuf.String(), exitCode
+}
+
+// containerForDir returns the name of the managed container whose project-path label
+// matches the given directory. Returns empty string if not found.
+func containerForDir(t *testing.T, dir string) string {
+	t.Helper()
+	absDir, err := filepath.Abs(dir)
+	if err != nil {
+		t.Fatalf("failed to resolve dir %q: %v", dir, err)
+	}
+	out, err := dockerCmd("ps", "--filter", "label=claudebox.project-path="+absDir, "--format", "{{.Names}}")
+	if err != nil {
+		t.Fatalf("failed to find container for dir %q: %v", dir, err)
+	}
+	return strings.TrimSpace(out)
 }
