@@ -89,7 +89,7 @@ func run(args []string) int {
 		if projectRoot, found := config.FindClaudeboxDir(""); found {
 			dockerfile := filepath.Join(projectRoot, ".claudebox", "Dockerfile")
 			if _, err := os.Stat(dockerfile); err == nil {
-				return cmd.BuildProjectImageCommand(realCmd(), naming.CanonicalProjectRoot(projectRoot))
+				return cmd.BuildProjectImageCommand(realCmd(), projectRoot, naming.CanonicalProjectRoot(projectRoot))
 			}
 		}
 		root, found := findClaudeboxRoot()

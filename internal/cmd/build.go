@@ -25,18 +25,19 @@ func BuildCommand(cmd docker.Commander, claudeboxRoot string) int {
 }
 
 // BuildProjectImageCommand builds a project-specific Docker image from .claudebox/Dockerfile.
-// It first verifies that base images (claudebox-agent, claudebox-socket-proxy) are present,
-// since the project Dockerfile typically inherits FROM claudebox-agent:latest.
-func BuildProjectImageCommand(cmd docker.Commander, projectRoot string) int {
+// dockerfileRoot is the directory containing .claudebox/Dockerfile (from FindClaudeboxDir).
+// canonicalRoot is the canonical project root used for image naming (from CanonicalProjectRoot).
+// These differ when .claudebox/ lives in a subdirectory (e.g., examples/) of a git repo.
+func BuildProjectImageCommand(cmd docker.Commander, dockerfileRoot, canonicalRoot string) int {
 	for _, base := range []string{"claudebox-agent:latest", "claudebox-socket-proxy:latest"} {
 		if err := docker.EnsureImage(cmd, base); err != nil {
 			fmt.Fprintf(os.Stderr, "Base %s\nRun 'make install' in the claudebox repo to build base images.\n", err)
 			return 1
 		}
 	}
-	imageName := naming.ProjectImageName(projectRoot)
-	dockerfile := filepath.Join(projectRoot, ".claudebox", "Dockerfile")
-	if err := docker.BuildImage(cmd, projectRoot, dockerfile, imageName); err != nil {
+	imageName := naming.ProjectImageName(canonicalRoot)
+	dockerfile := filepath.Join(dockerfileRoot, ".claudebox", "Dockerfile")
+	if err := docker.BuildImage(cmd, dockerfileRoot, dockerfile, imageName); err != nil {
 		fmt.Fprintf(os.Stderr, "%v\n", err)
 		return 1
 	}

@@ -24,7 +24,7 @@ func TestBuildProjectImageCommand(t *testing.T) {
 		},
 	}
 
-	exitCode := BuildProjectImageCommand(mock, tmp)
+	exitCode := BuildProjectImageCommand(mock, tmp, tmp)
 	if exitCode != 0 {
 		t.Fatalf("expected exit 0, got %d", exitCode)
 	}
@@ -47,6 +47,44 @@ func TestBuildProjectImageCommand(t *testing.T) {
 	}
 	if !strings.Contains(args, filepath.Join(claudeboxDir, "Dockerfile")) {
 		t.Fatalf("build call should use .claudebox/Dockerfile: %s", args)
+	}
+}
+
+func TestBuildProjectImageCommandSubdirectory(t *testing.T) {
+	// When .claudebox/Dockerfile is in a subdirectory (e.g., examples/foo/),
+	// dockerfileRoot differs from canonicalRoot. The Dockerfile should come
+	// from dockerfileRoot, but the image name from canonicalRoot.
+	canonicalRoot := t.TempDir()
+	subdir := filepath.Join(canonicalRoot, "examples", "foo")
+	claudeboxDir := filepath.Join(subdir, ".claudebox")
+	os.MkdirAll(claudeboxDir, 0o755)
+	os.WriteFile(filepath.Join(claudeboxDir, "Dockerfile"), []byte("FROM claudebox-agent:latest"), 0o644)
+
+	mock := &docker.MockCommander{
+		Results: []docker.MockResult{
+			{ExitCode: 0}, // image inspect claudebox-agent
+			{ExitCode: 0}, // image inspect claudebox-socket-proxy
+			{ExitCode: 0}, // docker build
+		},
+	}
+
+	exitCode := BuildProjectImageCommand(mock, subdir, canonicalRoot)
+	if exitCode != 0 {
+		t.Fatalf("expected exit 0, got %d", exitCode)
+	}
+
+	buildArgs := strings.Join(mock.Calls[2].Args, " ")
+
+	// Image name should be based on canonicalRoot
+	expectedImage := naming.ProjectImageName(canonicalRoot)
+	if !strings.Contains(buildArgs, expectedImage) {
+		t.Fatalf("build should use canonical root for image name %q: %s", expectedImage, buildArgs)
+	}
+
+	// Dockerfile should come from subdir, not canonicalRoot
+	expectedDockerfile := filepath.Join(subdir, ".claudebox", "Dockerfile")
+	if !strings.Contains(buildArgs, expectedDockerfile) {
+		t.Fatalf("build should use subdir Dockerfile %q: %s", expectedDockerfile, buildArgs)
 	}
 }
 
