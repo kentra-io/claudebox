@@ -24,6 +24,7 @@ func EnsureSocketProxy(cmd Commander, networkName string) error {
 		"--name", proxyContainerName,
 		"--network", networkName,
 		"--restart", "unless-stopped",
+		"--memory", "256m",
 		"-v", "/var/run/docker.sock:/var/run/docker.sock:ro",
 		proxyImageName,
 		"-listenip", "0.0.0.0",
