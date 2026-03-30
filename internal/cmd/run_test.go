@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -32,6 +33,10 @@ func newRunCommandMock() *docker.MockCommander {
 			{Name: "docker", ArgPat: "network inspect", Result: docker.MockResult{ExitCode: 0}},
 			// Proxy IsRunning → true
 			{Name: "docker", ArgPat: "claudebox-socket-proxy", Result: docker.MockResult{Stdout: "true\n", ExitCode: 0}},
+			// CheckAuthStatus → logged in
+			{Name: "claude", ArgPat: "auth status", Result: docker.MockResult{
+				Stdout: `{"loggedIn":true}`, ExitCode: 0,
+			}},
 			// Credentials from Keychain
 			{Name: "security", Result: docker.MockResult{
 				Stdout: `{"claudeAiOauth":{"accessToken":"tok"}}`, ExitCode: 0,
@@ -165,6 +170,10 @@ func TestRunCommandRestartsStoppedContainer(t *testing.T) {
 			{Name: "docker", ArgPat: "network inspect", Result: docker.MockResult{ExitCode: 0}},
 			// Proxy IsRunning → true
 			{Name: "docker", ArgPat: "claudebox-socket-proxy", Result: docker.MockResult{Stdout: "true\n", ExitCode: 0}},
+			// CheckAuthStatus → logged in
+			{Name: "claude", ArgPat: "auth status", Result: docker.MockResult{
+				Stdout: `{"loggedIn":true}`, ExitCode: 0,
+			}},
 			// Credentials from Keychain
 			{Name: "security", Result: docker.MockResult{
 				Stdout: `{"claudeAiOauth":{"accessToken":"tok"}}`, ExitCode: 0,
@@ -218,11 +227,14 @@ func TestRunCommandRestartsStoppedContainer(t *testing.T) {
 }
 
 func TestRunCommandUsesProjectImage(t *testing.T) {
-	// Create a project dir with .claudebox/Dockerfile
+	// Create a project dir with .claudebox/Dockerfile.
+	// git init is required so CanonicalProjectRoot resolves to this temp dir
+	// rather than the parent repo (GOTMPDIR places temp dirs inside the project tree).
 	tmp := t.TempDir()
 	claudeboxDir := filepath.Join(tmp, ".claudebox")
 	os.MkdirAll(claudeboxDir, 0o755)
 	os.WriteFile(filepath.Join(claudeboxDir, "Dockerfile"), []byte("FROM claudebox-agent:latest"), 0o644)
+	exec.Command("git", "init", tmp).Run()
 
 	origDir, _ := os.Getwd()
 	defer os.Chdir(origDir)
@@ -357,6 +369,10 @@ func TestRunCommandCreateFail(t *testing.T) {
 			{Name: "docker", ArgPat: "network inspect", Result: docker.MockResult{ExitCode: 0}},
 			// Proxy IsRunning → true (matches inspect ... claudebox-socket-proxy)
 			{Name: "docker", ArgPat: "claudebox-socket-proxy", Result: docker.MockResult{Stdout: "true\n", ExitCode: 0}},
+			// CheckAuthStatus → logged in
+			{Name: "claude", ArgPat: "auth status", Result: docker.MockResult{
+				Stdout: `{"loggedIn":true}`, ExitCode: 0,
+			}},
 			// docker create fails
 			{Name: "docker", ArgPat: "create --name", Result: docker.MockResult{ExitCode: 1, Stderr: "create fail"}},
 		},

@@ -64,8 +64,22 @@ func RunCommand(cmd docker.Commander, cfg config.Config, getenv ...func(string) 
 		return 1
 	}
 
-	// 2. Create/reuse/restart container
+	// 2. Validate auth before provisioning credentials into the container.
 	if !agentRunning {
+		if !docker.CheckAuthStatus(cmd) {
+			fmt.Println("Credentials expired or missing. Launching claude auth login...")
+			fmt.Println("Note: code entry is not supported here. If the browser doesn't open, run 'claude auth login' directly in your terminal.")
+			exitCode := cmd.RunInteractive("claude", "auth", "login")
+			if exitCode != 0 {
+				fmt.Fprintf(os.Stderr, "claude auth login failed\n")
+				return 1
+			}
+			if !docker.CheckAuthStatus(cmd) {
+				fmt.Fprintf(os.Stderr, "Authentication still invalid after login. Run 'claude auth login' directly in your terminal, then re-run 'cb run'.\n")
+				return 1
+			}
+		}
+
 		err := docker.CreateContainer(cmd, docker.ContainerOpts{
 			Name:          name,
 			ImageName:     cfg.Image,
