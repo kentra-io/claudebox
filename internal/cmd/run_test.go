@@ -62,6 +62,10 @@ func newRunCommandMock() *docker.MockCommander {
 			{ExitCode: 0},
 			// session capture hook
 			{ExitCode: 0},
+			// continuous learning hook wiring
+			{ExitCode: 0},
+			// continuous learning dir setup
+			{ExitCode: 0},
 			// docker exec -it claude (interactive)
 			{ExitCode: 0},
 		},
@@ -247,6 +251,10 @@ func TestRunCommandUsesProjectImage(t *testing.T) {
 			{Name: "docker", ArgPat: "network inspect", Result: docker.MockResult{ExitCode: 0}},
 			// Proxy IsRunning → true
 			{Name: "docker", ArgPat: "claudebox-socket-proxy", Result: docker.MockResult{Stdout: "true\n", ExitCode: 0}},
+			// CheckAuthStatus → logged in
+			{Name: "claude", ArgPat: "auth status", Result: docker.MockResult{
+				Stdout: `{"loggedIn":true}`, ExitCode: 0,
+			}},
 			// Credentials from Keychain
 			{Name: "security", Result: docker.MockResult{
 				Stdout: `{"claudeAiOauth":{"accessToken":"tok"}}`, ExitCode: 0,

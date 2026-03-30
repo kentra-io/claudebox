@@ -119,6 +119,11 @@ func RunCommand(cmd docker.Commander, cfg config.Config, getenv ...func(string) 
 				fmt.Fprintf(os.Stderr, "warning: session capture hook: %v\n", err)
 			}
 		}
+		if gitRoot != "" && cfg.Claude.ContinuousLearningEnabled() {
+			if err := docker.InjectContinuousLearningHooks(cmd, name, projectPath); err != nil {
+				fmt.Fprintf(os.Stderr, "warning: continuous learning hooks: %v\n", err)
+			}
+		}
 	}
 
 	// 3. Start claude session

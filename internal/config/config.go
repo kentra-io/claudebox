@@ -54,16 +54,22 @@ type NetworkConfig struct {
 }
 
 type ClaudeConfig struct {
-	Model            string `yaml:"model"`
-	MaxTurns         int    `yaml:"max_turns"`
-	SystemPrompt     string `yaml:"system_prompt"`
-	IdleNotification *bool  `yaml:"idle_notification"`
-	SessionCapture   *bool  `yaml:"session_capture"`
+	Model              string `yaml:"model"`
+	MaxTurns           int    `yaml:"max_turns"`
+	SystemPrompt       string `yaml:"system_prompt"`
+	IdleNotification   *bool  `yaml:"idle_notification"`
+	SessionCapture     *bool  `yaml:"session_capture"`
+	ContinuousLearning *bool  `yaml:"continuous_learning"`
 }
 
 // SessionCaptureEnabled returns true when SessionCapture is unset or explicitly true.
 func (c ClaudeConfig) SessionCaptureEnabled() bool {
 	return c.SessionCapture == nil || *c.SessionCapture
+}
+
+// ContinuousLearningEnabled returns true when ContinuousLearning is unset or explicitly true.
+func (c ClaudeConfig) ContinuousLearningEnabled() bool {
+	return c.ContinuousLearning == nil || *c.ContinuousLearning
 }
 
 func boolPtr(b bool) *bool { return &b }
@@ -83,11 +89,12 @@ func Defaults() Config {
 		},
 		Env: map[string]string{},
 		Claude: ClaudeConfig{
-			Model:            "opus",
-			MaxTurns:         50,
-			SystemPrompt:     "",
-			IdleNotification: boolPtr(true),
-			SessionCapture:   boolPtr(true),
+			Model:              "opus",
+			MaxTurns:           50,
+			SystemPrompt:       "",
+			IdleNotification:   boolPtr(true),
+			SessionCapture:     boolPtr(true),
+			ContinuousLearning: boolPtr(true),
 		},
 		Provisioning: ProvisioningConfig{
 			LegacyClaudeDir: &legacyTrue,
@@ -171,6 +178,9 @@ func LoadFrom(r io.Reader) (Config, error) {
 	}
 	if overlay.Claude.SessionCapture != nil {
 		cfg.Claude.SessionCapture = overlay.Claude.SessionCapture
+	}
+	if overlay.Claude.ContinuousLearning != nil {
+		cfg.Claude.ContinuousLearning = overlay.Claude.ContinuousLearning
 	}
 	if overlay.Provisioning.LegacyClaudeDir != nil {
 		cfg.Provisioning.LegacyClaudeDir = overlay.Provisioning.LegacyClaudeDir

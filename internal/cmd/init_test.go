@@ -60,8 +60,8 @@ func TestInitCommand(t *testing.T) {
 				if err := os.WriteFile(filepath.Join(skillDir, "SKILL.md"), []byte("# old version\n"), 0644); err != nil {
 					t.Fatal(err)
 				}
-				// Pre-create .gitignore with sessions/
-				if err := os.WriteFile(filepath.Join(dir, ".claude", ".gitignore"), []byte("sessions/\n"), 0644); err != nil {
+				// Pre-create .gitignore with sessions/ and learning/
+				if err := os.WriteFile(filepath.Join(dir, ".claude", ".gitignore"), []byte("sessions/\nlearning/\n"), 0644); err != nil {
 					t.Fatal(err)
 				}
 			},
@@ -94,7 +94,7 @@ func TestInitCommand(t *testing.T) {
 				}
 			},
 			wantExit:   0,
-			wantOutput: []string{"updated: ", "sessions/"},
+			wantOutput: []string{"updated: ", "sessions/", "learning/"},
 		},
 		{
 			name:        "not a git repo prints error",
@@ -196,8 +196,8 @@ func TestInitCommand(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if string(giData) != "sessions/\n" {
-					t.Errorf(".gitignore content = %q, want %q", string(giData), "sessions/\n")
+				if string(giData) != "sessions/\nlearning/\n" {
+					t.Errorf(".gitignore content = %q, want %q", string(giData), "sessions/\nlearning/\n")
 				}
 			}
 		})

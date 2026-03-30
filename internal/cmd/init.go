@@ -25,6 +25,7 @@ claude:
   system_prompt: ""
   idle_notification: true
   session_capture: true
+  continuous_learning: true
 provisioning:
   legacy_claude_dir: true
   elements: []
@@ -193,37 +194,59 @@ func initCommand(getGitRoot func() (string, error), getHome func() (string, erro
 		}
 	}
 
-	// 4. Create .claude/.gitignore with sessions/ entry
+	// 5. Copy ~/.claude/skills/continuous-learning → .claude/skills/continuous-learning (always overwrite)
+	clDestDir := filepath.Join(skillsDir, "continuous-learning")
+	clSrcDir := filepath.Join(home, ".claude", "skills", "continuous-learning")
+
+	if _, err := os.Stat(clSrcDir); os.IsNotExist(err) {
+		fmt.Fprintf(os.Stderr, "warn: continuous-learning skill not found at %s, skipping copy\n", clSrcDir)
+	} else if err != nil {
+		fmt.Fprintf(os.Stderr, "Error: could not stat %s: %v\n", clSrcDir, err)
+		return 1
+	} else {
+		os.RemoveAll(clDestDir)
+		if err := copyDir(clSrcDir, clDestDir); err != nil {
+			fmt.Fprintf(os.Stderr, "Error: could not copy continuous-learning skill: %v\n", err)
+			return 1
+		}
+		fmt.Printf("copied: %s → %s\n", clSrcDir, clDestDir)
+	}
+
+	// 6. Create/update .claude/.gitignore with sessions/ and learning/ entries
 	gitignorePath := filepath.Join(root, ".claude", ".gitignore")
+	requiredEntries := []string{"sessions/", "learning/"}
+
 	if _, err := os.Stat(gitignorePath); err == nil {
-		// .gitignore exists — ensure sessions/ is included
 		data, readErr := os.ReadFile(gitignorePath)
 		if readErr == nil {
 			content := string(data)
-			hasEntry := false
+			existingLines := make(map[string]bool)
 			for _, line := range strings.Split(content, "\n") {
-				if strings.TrimSpace(line) == "sessions/" {
-					hasEntry = true
-					break
+				existingLines[strings.TrimSpace(line)] = true
+			}
+			var added []string
+			for _, entry := range requiredEntries {
+				if !existingLines[entry] {
+					if len(content) > 0 && content[len(content)-1] != '\n' {
+						content += "\n"
+					}
+					content += entry + "\n"
+					added = append(added, entry)
 				}
 			}
-			if hasEntry {
-				fmt.Printf("skip: %s already contains sessions/\n", gitignorePath)
-			} else {
-				// Append sessions/ entry
-				if len(content) > 0 && content[len(content)-1] != '\n' {
-					content += "\n"
-				}
-				content += "sessions/\n"
+			if len(added) > 0 {
 				if err := os.WriteFile(gitignorePath, []byte(content), 0644); err != nil {
 					fmt.Fprintf(os.Stderr, "Error: could not update %s: %v\n", gitignorePath, err)
 					return 1
 				}
-				fmt.Printf("updated: %s (added sessions/)\n", gitignorePath)
+				fmt.Printf("updated: %s (added %s)\n", gitignorePath, strings.Join(added, ", "))
+			} else {
+				fmt.Printf("skip: %s already up to date\n", gitignorePath)
 			}
 		}
 	} else {
-		if err := os.WriteFile(gitignorePath, []byte("sessions/\n"), 0644); err != nil {
+		content := strings.Join(requiredEntries, "\n") + "\n"
+		if err := os.WriteFile(gitignorePath, []byte(content), 0644); err != nil {
 			fmt.Fprintf(os.Stderr, "Error: could not write %s: %v\n", gitignorePath, err)
 			return 1
 		}
