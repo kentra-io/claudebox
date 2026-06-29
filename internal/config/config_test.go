@@ -257,14 +257,17 @@ claude:
 
 func TestProvisioningDefaults(t *testing.T) {
 	cfg := Defaults()
-	if cfg.Provisioning.LegacyClaudeDir == nil {
-		t.Fatal("LegacyClaudeDir should be non-nil in defaults")
+	if cfg.Provisioning.BindClaudeDir == nil {
+		t.Fatal("BindClaudeDir should be non-nil in defaults")
 	}
-	if !*cfg.Provisioning.LegacyClaudeDir {
-		t.Fatal("LegacyClaudeDir should be true in defaults")
+	if !*cfg.Provisioning.BindClaudeDir {
+		t.Fatal("BindClaudeDir should be true in defaults")
 	}
-	if !cfg.Provisioning.IsLegacy() {
-		t.Fatal("IsLegacy() should be true in defaults")
+	if !cfg.Provisioning.IsBindMount() {
+		t.Fatal("IsBindMount() should be true in defaults")
+	}
+	if cfg.Provisioning.IsLegacy() {
+		t.Fatal("IsLegacy() should be false in defaults (bind-mount takes precedence)")
 	}
 }
 
@@ -348,8 +351,12 @@ func TestLoadFromProvisioningNotSet(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !cfg.Provisioning.IsLegacy() {
-		t.Fatal("IsLegacy() should be true when provisioning not set in YAML")
+	// Default is now bind-mount mode
+	if !cfg.Provisioning.IsBindMount() {
+		t.Fatal("IsBindMount() should be true when provisioning not set in YAML")
+	}
+	if cfg.Provisioning.IsLegacy() {
+		t.Fatal("IsLegacy() should be false when bind-mount is the default")
 	}
 }
 
@@ -358,13 +365,31 @@ func TestLoadFromProvisioningElementsOnly(t *testing.T) {
 provisioning:
   elements: [mcp_servers]
 `
-	// legacy_claude_dir not in YAML → overlay pointer is nil → merge keeps default true
+	// bind_claude_dir not in YAML → overlay pointer is nil → merge keeps default true
 	cfg, err := LoadFrom(strings.NewReader(yaml))
 	if err != nil {
 		t.Fatal(err)
 	}
+	if !cfg.Provisioning.IsBindMount() {
+		t.Fatal("IsBindMount() should be true when bind_claude_dir not set in YAML")
+	}
+}
+
+func TestLoadFromProvisioningExplicitLegacy(t *testing.T) {
+	yaml := `
+provisioning:
+  legacy_claude_dir: true
+  bind_claude_dir: false
+`
+	cfg, err := LoadFrom(strings.NewReader(yaml))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Provisioning.IsBindMount() {
+		t.Fatal("IsBindMount() should be false when explicitly disabled")
+	}
 	if !cfg.Provisioning.IsLegacy() {
-		t.Fatal("IsLegacy() should be true when legacy_claude_dir not set in YAML")
+		t.Fatal("IsLegacy() should be true when explicitly set")
 	}
 }
 
@@ -524,5 +549,69 @@ func TestContinuousLearningDefaultTrue(t *testing.T) {
 	cfg := Defaults()
 	if !cfg.Claude.ContinuousLearningEnabled() {
 		t.Fatal("ContinuousLearningEnabled() should be true in defaults")
+	}
+}
+
+func TestIsBindMount(t *testing.T) {
+	tests := []struct {
+		name     string
+		config   ProvisioningConfig
+		expected bool
+	}{
+		{"nil (default)", ProvisioningConfig{}, false},
+		{"explicit false", ProvisioningConfig{BindClaudeDir: boolPtr(false)}, false},
+		{"explicit true", ProvisioningConfig{BindClaudeDir: boolPtr(true)}, true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := tt.config.IsBindMount(); got != tt.expected {
+				t.Fatalf("IsBindMount() = %v, want %v", got, tt.expected)
+			}
+		})
+	}
+}
+
+func TestBindMountOverridesLegacy(t *testing.T) {
+	// When bind_claude_dir is true, IsLegacy() should return false
+	// even if legacy_claude_dir is also true.
+	legacyTrue := true
+	bindTrue := true
+	p := ProvisioningConfig{LegacyClaudeDir: &legacyTrue, BindClaudeDir: &bindTrue}
+	if p.IsLegacy() {
+		t.Fatal("IsLegacy() should be false when BindClaudeDir is true")
+	}
+	if !p.IsBindMount() {
+		t.Fatal("IsBindMount() should be true")
+	}
+}
+
+func TestLoadFromBindClaudeDirTrue(t *testing.T) {
+	yaml := `
+provisioning:
+  bind_claude_dir: true
+`
+	cfg, err := LoadFrom(strings.NewReader(yaml))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !cfg.Provisioning.IsBindMount() {
+		t.Fatal("IsBindMount() should be true")
+	}
+	if cfg.Provisioning.IsLegacy() {
+		t.Fatal("IsLegacy() should be false when bind_claude_dir is true")
+	}
+}
+
+func TestLoadFromBindClaudeDirNotSet(t *testing.T) {
+	// When bind_claude_dir is not in the YAML, the default (true) is preserved.
+	cfg, err := LoadFrom(strings.NewReader(""))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !cfg.Provisioning.IsBindMount() {
+		t.Fatal("IsBindMount() should be true (default)")
+	}
+	if cfg.Provisioning.IsLegacy() {
+		t.Fatal("IsLegacy() should be false when bind-mount is the default")
 	}
 }

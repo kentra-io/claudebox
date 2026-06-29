@@ -395,6 +395,105 @@ func TestCreateContainerTestcontainersEnabled(t *testing.T) {
 	}
 }
 
+func TestCreateContainerClaudeDirBindMount(t *testing.T) {
+	mock := &MockCommander{
+		Results: []MockResult{
+			{ExitCode: 0}, // docker create
+			{ExitCode: 0}, // docker start
+		},
+	}
+
+	opts := ContainerOpts{
+		Name:           "claudebox-abc123",
+		ImageName:      "claudebox-agent:latest",
+		ProjectPath:    "/projects/foo",
+		Worktree:       "main",
+		ComposePrefix:  "claudebox-abc123",
+		NetworkName:    "claudebox-net",
+		HostHome:       "/Users/jony",
+		ClaudeDirMount: "/Users/jony/.claude",
+		Config:         config.Defaults(),
+	}
+
+	if err := CreateContainer(mock, opts); err != nil {
+		t.Fatal(err)
+	}
+
+	args := strings.Join(mock.Calls[0].Args, " ")
+	if !strings.Contains(args, "-v /Users/jony/.claude:/Users/jony/.claude") {
+		t.Errorf("missing claude dir bind mount in: %s", args)
+	}
+	// Should have 2 -v mounts: project + claude dir
+	count := strings.Count(args, " -v ")
+	if count != 2 {
+		t.Errorf("expected 2 -v mounts, got %d in: %s", count, args)
+	}
+}
+
+func TestCreateContainerAgentsDirBindMount(t *testing.T) {
+	mock := &MockCommander{
+		Results: []MockResult{
+			{ExitCode: 0}, // docker create
+			{ExitCode: 0}, // docker start
+		},
+	}
+
+	opts := ContainerOpts{
+		Name:           "claudebox-abc123",
+		ImageName:      "claudebox-agent:latest",
+		ProjectPath:    "/projects/foo",
+		Worktree:       "main",
+		ComposePrefix:  "claudebox-abc123",
+		NetworkName:    "claudebox-net",
+		HostHome:       "/Users/jony",
+		ClaudeDirMount: "/Users/jony/.claude",
+		AgentsDirMount: "/Users/jony/.agents",
+		Config:         config.Defaults(),
+	}
+
+	if err := CreateContainer(mock, opts); err != nil {
+		t.Fatal(err)
+	}
+
+	args := strings.Join(mock.Calls[0].Args, " ")
+	if !strings.Contains(args, "-v /Users/jony/.agents:/Users/jony/.agents") {
+		t.Errorf("missing agents dir bind mount in: %s", args)
+	}
+	// Should have 3 -v mounts: project + claude dir + agents dir
+	count := strings.Count(args, " -v ")
+	if count != 3 {
+		t.Errorf("expected 3 -v mounts, got %d in: %s", count, args)
+	}
+}
+
+func TestCreateContainerNoClaudeDirBindMount(t *testing.T) {
+	mock := &MockCommander{
+		Results: []MockResult{
+			{ExitCode: 0}, // docker create
+			{ExitCode: 0}, // docker start
+		},
+	}
+
+	opts := ContainerOpts{
+		Name:          "claudebox-abc123",
+		ImageName:     "claudebox-agent:latest",
+		ProjectPath:   "/projects/foo",
+		Worktree:      "main",
+		ComposePrefix: "claudebox-abc123",
+		NetworkName:   "claudebox-net",
+		Config:        config.Defaults(),
+	}
+
+	if err := CreateContainer(mock, opts); err != nil {
+		t.Fatal(err)
+	}
+
+	args := strings.Join(mock.Calls[0].Args, " ")
+	if strings.Contains(args, "/home/agent/.claude") {
+		t.Errorf("should not contain claude dir mount when ClaudeDirMount is empty: %s", args)
+	}
+}
+
 func TestCreateContainerTestcontainersDisabled(t *testing.T) {
 	mock := &MockCommander{
 		Results: []MockResult{

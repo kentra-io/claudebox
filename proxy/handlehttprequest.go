@@ -24,7 +24,14 @@ func handleHTTPRequest(w http.ResponseWriter, r *http.Request) {
 		communicateBlockedRequest(w, r, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	if !allowed.MatchString(r.URL.Path) { // path does not match regex -> not allowed
+	matched := false
+	for _, re := range allowed {
+		if re.MatchString(r.URL.Path) {
+			matched = true
+			break
+		}
+	}
+	if !matched { // path does not match any regex -> not allowed
 		communicateBlockedRequest(w, r, "path not allowed", http.StatusForbidden)
 		return
 	}

@@ -35,11 +35,23 @@ type ProvisioningConfig struct {
 	// LegacyClaudeDir copies ~/.claude wholesale when true (backward-compatible default).
 	// When false, use element-level provisioners listed in Elements.
 	LegacyClaudeDir *bool    `yaml:"legacy_claude_dir"`
-	Elements        []string `yaml:"elements"`
+	// BindClaudeDir bind-mounts the host's ~/.claude into the container instead of copying.
+	// When true, takes precedence over LegacyClaudeDir.
+	BindClaudeDir *bool    `yaml:"bind_claude_dir"`
+	Elements      []string `yaml:"elements"`
 }
 
-// IsLegacy returns true when LegacyClaudeDir is unset or explicitly true.
+// IsBindMount returns true when BindClaudeDir is explicitly set to true.
+func (p ProvisioningConfig) IsBindMount() bool {
+	return p.BindClaudeDir != nil && *p.BindClaudeDir
+}
+
+// IsLegacy returns true when LegacyClaudeDir is unset or explicitly true,
+// and BindClaudeDir is not enabled.
 func (p ProvisioningConfig) IsLegacy() bool {
+	if p.IsBindMount() {
+		return false
+	}
 	return p.LegacyClaudeDir == nil || *p.LegacyClaudeDir
 }
 
@@ -76,7 +88,7 @@ func boolPtr(b bool) *bool { return &b }
 
 // Defaults returns the default configuration.
 func Defaults() Config {
-	legacyTrue := true
+	bindTrue := true
 	return Config{
 		Image: "claudebox-agent:latest",
 		Resources: ResourcesConfig{
@@ -97,7 +109,7 @@ func Defaults() Config {
 			ContinuousLearning: boolPtr(true),
 		},
 		Provisioning: ProvisioningConfig{
-			LegacyClaudeDir: &legacyTrue,
+			BindClaudeDir: &bindTrue,
 		},
 	}
 }
@@ -184,6 +196,9 @@ func LoadFrom(r io.Reader) (Config, error) {
 	}
 	if overlay.Provisioning.LegacyClaudeDir != nil {
 		cfg.Provisioning.LegacyClaudeDir = overlay.Provisioning.LegacyClaudeDir
+	}
+	if overlay.Provisioning.BindClaudeDir != nil {
+		cfg.Provisioning.BindClaudeDir = overlay.Provisioning.BindClaudeDir
 	}
 	if overlay.Provisioning.Elements != nil {
 		cfg.Provisioning.Elements = overlay.Provisioning.Elements

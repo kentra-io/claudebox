@@ -80,16 +80,35 @@ func RunCommand(cmd docker.Commander, cfg config.Config, getenv ...func(string) 
 			}
 		}
 
+		// Resolve ~/.claude and ~/.agents for bind mount when configured.
+		var hostHome, claudeDirMount, agentsDirMount string
+		if cfg.Provisioning.IsBindMount() {
+			if home, err := os.UserHomeDir(); err == nil {
+				hostHome = home
+				claudeDir := filepath.Join(home, ".claude")
+				if info, err := os.Stat(claudeDir); err == nil && info.IsDir() {
+					claudeDirMount = claudeDir
+				}
+				agentsDir := filepath.Join(home, ".agents")
+				if info, err := os.Stat(agentsDir); err == nil && info.IsDir() {
+					agentsDirMount = agentsDir
+				}
+			}
+		}
+
 		err := docker.CreateContainer(cmd, docker.ContainerOpts{
-			Name:          name,
-			ImageName:     cfg.Image,
-			ProjectPath:   projectPath,
-			GitDir:        gitDir,
-			GitRoot:       gitRoot,
-			Worktree:      worktree,
-			ComposePrefix: prefix,
-			NetworkName:   networkName,
-			Config:        cfg,
+			Name:           name,
+			ImageName:      cfg.Image,
+			ProjectPath:    projectPath,
+			GitDir:         gitDir,
+			GitRoot:        gitRoot,
+			Worktree:       worktree,
+			ComposePrefix:  prefix,
+			NetworkName:    networkName,
+			HostHome:       hostHome,
+			ClaudeDirMount: claudeDirMount,
+			AgentsDirMount: agentsDirMount,
+			Config:         cfg,
 		})
 		if err != nil {
 			// Container may already exist but be stopped (e.g. after OS restart).
@@ -105,23 +124,34 @@ func RunCommand(cmd docker.Commander, cfg config.Config, getenv ...func(string) 
 			fmt.Fprintf(os.Stderr, "%v\n", err)
 			return 1
 		}
-		if cfg.Claude.IdleNotification == nil || *cfg.Claude.IdleNotification {
-			if err := docker.InjectIdleNotificationHook(cmd, name); err != nil {
-				fmt.Fprintf(os.Stderr, "warning: idle notification hook: %v\n", err)
+		// In bind-mount mode, host settings.json is authoritative — skip hook
+		// injection but still set up learning directories. In legacy/element
+		// modes, inject all hooks into the container's settings.json.
+		if cfg.Provisioning.IsBindMount() {
+			if gitRoot != "" && cfg.Claude.ContinuousLearningEnabled() {
+				if err := docker.SetupContinuousLearningDirs(cmd, name, projectPath); err != nil {
+					fmt.Fprintf(os.Stderr, "warning: continuous learning dirs: %v\n", err)
+				}
 			}
-		}
-		if gitRoot != "" && cfg.Claude.SessionCaptureEnabled() {
-			sessionsDir := filepath.Join(gitRoot, ".claude", "sessions")
-			if err := os.MkdirAll(sessionsDir, 0755); err != nil {
-				fmt.Fprintf(os.Stderr, "warning: create sessions dir: %v\n", err)
+		} else {
+			if cfg.Claude.IdleNotification == nil || *cfg.Claude.IdleNotification {
+				if err := docker.InjectIdleNotificationHook(cmd, name); err != nil {
+					fmt.Fprintf(os.Stderr, "warning: idle notification hook: %v\n", err)
+				}
 			}
-			if err := docker.InjectSessionCaptureHook(cmd, name); err != nil {
-				fmt.Fprintf(os.Stderr, "warning: session capture hook: %v\n", err)
+			if gitRoot != "" && cfg.Claude.SessionCaptureEnabled() {
+				sessionsDir := filepath.Join(gitRoot, ".claude", "sessions")
+				if err := os.MkdirAll(sessionsDir, 0755); err != nil {
+					fmt.Fprintf(os.Stderr, "warning: create sessions dir: %v\n", err)
+				}
+				if err := docker.InjectSessionCaptureHook(cmd, name); err != nil {
+					fmt.Fprintf(os.Stderr, "warning: session capture hook: %v\n", err)
+				}
 			}
-		}
-		if gitRoot != "" && cfg.Claude.ContinuousLearningEnabled() {
-			if err := docker.InjectContinuousLearningHooks(cmd, name, projectPath); err != nil {
-				fmt.Fprintf(os.Stderr, "warning: continuous learning hooks: %v\n", err)
+			if gitRoot != "" && cfg.Claude.ContinuousLearningEnabled() {
+				if err := docker.InjectContinuousLearningHooks(cmd, name, projectPath); err != nil {
+					fmt.Fprintf(os.Stderr, "warning: continuous learning hooks: %v\n", err)
+				}
 			}
 		}
 	}
@@ -152,14 +182,27 @@ func gitRootFromDir(gitDir string) string {
 
 // buildContextBundle assembles the provisioners for a new container based on config.
 //
-// Ordering matters: in legacy mode, CopyClaudeDir runs first (optional) so that
-// ~/.claude is available before ProvisionKeychainCredentials overwrites
-// .credentials.json with fresh keychain data. In non-legacy mode, credentials
-// come first since there is no wholesale copy to seed the directory.
+// Bind-mount mode: ~/.claude is bind-mounted, so no copy is needed. Credentials
+// are still provisioned (writes .credentials.json via the mount, persisting on host).
+//
+// Legacy mode: CopyClaudeDir runs first (optional) so that ~/.claude is available
+// before ProvisionKeychainCredentials overwrites .credentials.json with fresh data.
+//
+// Non-legacy mode: credentials come first since there is no wholesale copy.
 func buildContextBundle(cmd docker.Commander, cfg config.Config, projectPath string) *docker.ContextBundle {
 	b := new(docker.ContextBundle)
 
-	if cfg.Provisioning.IsLegacy() {
+	if cfg.Provisioning.IsBindMount() {
+		home, _ := os.UserHomeDir()
+		hasAgents := false
+		if home != "" {
+			if info, err := os.Stat(filepath.Join(home, ".agents")); err == nil && info.IsDir() {
+				hasAgents = true
+			}
+		}
+		b.AddOptional(&docker.HomeSymlinkProvisioner{Cmd: cmd, HostHome: home, HasAgents: hasAgents})
+		b.Add(&docker.CredentialsProvisioner{Cmd: cmd})
+	} else if cfg.Provisioning.IsLegacy() {
 		b.AddOptional(&docker.ClaudeDirProvisioner{Cmd: cmd})
 		b.Add(&docker.CredentialsProvisioner{Cmd: cmd})
 	} else {

@@ -47,6 +47,11 @@ func TestProvisionKeychainCredentials(t *testing.T) {
 	if !strings.Contains(onboardCall.Input, "hasCompletedOnboarding") {
 		t.Fatalf("should write onboarding JSON: %q", onboardCall.Input)
 	}
+	// Regression: must opt out of Opus 4.7 launch-effort pin, otherwise fresh
+	// containers force xhigh and ignore settings.json's effortLevel.
+	if !strings.Contains(onboardCall.Input, `"unpinOpus47LaunchEffort": true`) {
+		t.Fatalf("should set unpinOpus47LaunchEffort: %q", onboardCall.Input)
+	}
 }
 
 func TestProvisionKeychainInvalidJSON(t *testing.T) {
@@ -437,6 +442,11 @@ func TestMCPProvisionerWrites(t *testing.T) {
 	if !strings.Contains(input, "/my/project") {
 		t.Errorf("input should contain /my/project: %s", input)
 	}
+	// Regression: MCP write must preserve the Opus 4.7 launch-effort opt-out
+	// (it runs after CredentialsProvisioner and would otherwise clobber it).
+	if !strings.Contains(input, `"unpinOpus47LaunchEffort": true`) {
+		t.Errorf("input should contain unpinOpus47LaunchEffort: %s", input)
+	}
 }
 
 func TestMCPProvisionerWriteFails(t *testing.T) {
@@ -612,6 +622,49 @@ func TestInjectContinuousLearningHooksDirFail(t *testing.T) {
 	}
 
 	err := InjectContinuousLearningHooks(mock, "test-container", "/my/project")
+	if err == nil {
+		t.Fatal("expected error")
+	}
+	if !strings.Contains(err.Error(), "continuous learning dirs") {
+		t.Fatalf("wrong error: %v", err)
+	}
+}
+
+func TestSetupContinuousLearningDirsSuccess(t *testing.T) {
+	mock := &MockCommander{
+		Results: []MockResult{
+			{ExitCode: 0},
+		},
+	}
+
+	err := SetupContinuousLearningDirs(mock, "test-container", "/my/project")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(mock.Calls) != 1 {
+		t.Fatalf("expected 1 call, got %d", len(mock.Calls))
+	}
+	args := strings.Join(mock.Calls[0].Args, " ")
+	if !strings.Contains(args, "/my/project/.claude/learning") {
+		t.Fatalf("should create learning dir under project: %s", args)
+	}
+	if !strings.Contains(args, `"enabled": true`) {
+		t.Fatalf("config should have observer enabled: %s", args)
+	}
+	// Should NOT contain any jq or hook wiring
+	if strings.Contains(args, "jq") || strings.Contains(args, "PreToolUse") {
+		t.Fatalf("should not inject hooks: %s", args)
+	}
+}
+
+func TestSetupContinuousLearningDirsFail(t *testing.T) {
+	mock := &MockCommander{
+		Results: []MockResult{
+			{ExitCode: 1, Stderr: "mkdir err"},
+		},
+	}
+
+	err := SetupContinuousLearningDirs(mock, "test-container", "/my/project")
 	if err == nil {
 		t.Fatal("expected error")
 	}

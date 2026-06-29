@@ -1,10 +1,7 @@
 package cmd
 
 import (
-	"bytes"
 	"fmt"
-	"io"
-	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -27,7 +24,7 @@ claude:
   session_capture: true
   continuous_learning: true
 provisioning:
-  legacy_claude_dir: true
+  bind_claude_dir: true
   elements: []
 docker:
   testcontainers: false
@@ -39,90 +36,17 @@ const dockerfileTemplate = `FROM claudebox-agent:latest
 # RUN apt-get update && apt-get install -y postgresql-client
 `
 
-// commandRunner executes a command and returns stdout, stderr, and any error.
-type commandRunner func(name string, args ...string) (stdout, stderr string, err error)
-
-// execCommandRunner is the production commandRunner using os/exec.
-func execCommandRunner(name string, args ...string) (string, string, error) {
-	cmd := exec.Command(name, args...)
-	var stdout, stderr bytes.Buffer
-	cmd.Stdout = &stdout
-	cmd.Stderr = &stderr
-	err := cmd.Run()
-	return stdout.String(), stderr.String(), err
-}
-
-// toolVersion describes a development tool to detect on the host.
-type toolVersion struct {
-	Name    string
-	Command string
-	Args    []string
-	Parse   func(stdout, stderr string) string
-}
-
-var defaultTools = []toolVersion{
-	{Name: "Java", Command: "java", Args: []string{"-version"}, Parse: firstLineFromStderr},
-	{Name: "Node.js", Command: "node", Args: []string{"--version"}, Parse: firstLine},
-	{Name: "Python", Command: "python3", Args: []string{"--version"}, Parse: firstLine},
-	{Name: "Go", Command: "go", Args: []string{"version"}, Parse: firstLine},
-	{Name: "Rust", Command: "rustc", Args: []string{"--version"}, Parse: firstLine},
-	{Name: "Ruby", Command: "ruby", Args: []string{"--version"}, Parse: firstLine},
-	{Name: ".NET", Command: "dotnet", Args: []string{"--version"}, Parse: firstLine},
-}
-
-// firstLine returns the first non-empty line from stdout, falling back to stderr.
-func firstLine(stdout, stderr string) string {
-	for _, s := range []string{stdout, stderr} {
-		s = strings.TrimSpace(s)
-		if s == "" {
-			continue
-		}
-		if i := strings.IndexByte(s, '\n'); i >= 0 {
-			return s[:i]
-		}
-		return s
-	}
-	return ""
-}
-
-// firstLineFromStderr returns the first non-empty line from stderr (java -version writes there).
-func firstLineFromStderr(stdout, stderr string) string {
-	return firstLine(stderr, stdout)
-}
-
-// detectToolVersions runs each tool and returns markdown bullet lines for detected tools.
-func detectToolVersions(tools []toolVersion, run commandRunner) []string {
-	var results []string
-	for _, t := range tools {
-		stdout, stderr, err := run(t.Command, t.Args...)
-		if err != nil {
-			continue
-		}
-		version := t.Parse(stdout, stderr)
-		if version != "" {
-			results = append(results, fmt.Sprintf("- **%s**: %s", t.Name, version))
-		}
-	}
-	return results
-}
-
 // InitCommand initializes a project for claudebox use.
-// Creates .claudebox/config.yaml and copies the claudebox skill into .claude/skills/.
+// Creates .claudebox/config.yaml, .claudebox/Dockerfile, and .claude/.gitignore.
 func InitCommand() int {
-	return initCommand(execGitRoot, userHomeDir, execCommandRunner)
+	return initCommand(execGitRoot)
 }
 
-// initCommand is the testable core — accepts functions for git root, home dir, and command runner.
-func initCommand(getGitRoot func() (string, error), getHome func() (string, error), runCmd commandRunner) int {
+// initCommand is the testable core — accepts a function for git root lookup.
+func initCommand(getGitRoot func() (string, error)) int {
 	root, err := getGitRoot()
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "Error: not a git repository (or any parent up to mount point)\n")
-		return 1
-	}
-
-	home, err := getHome()
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "Error: could not determine home directory: %v\n", err)
 		return 1
 	}
 
@@ -155,65 +79,13 @@ func initCommand(getGitRoot func() (string, error), getHome func() (string, erro
 		fmt.Printf("created: %s\n", dockerfilePath)
 	}
 
-	// 3. Ensure .claude/skills/ directory exists
-	skillsDir := filepath.Join(root, ".claude", "skills")
-	if err := os.MkdirAll(skillsDir, 0755); err != nil {
-		fmt.Fprintf(os.Stderr, "Error: could not create %s: %v\n", skillsDir, err)
+	// 3. Create/update .claude/.gitignore with sessions/ and learning/ entries
+	claudeDir := filepath.Join(root, ".claude")
+	if err := os.MkdirAll(claudeDir, 0755); err != nil {
+		fmt.Fprintf(os.Stderr, "Error: could not create %s: %v\n", claudeDir, err)
 		return 1
 	}
-
-	// 4. Copy ~/.claude/skills/claudebox → .claude/skills/claudebox (always overwrite)
-	destDir := filepath.Join(skillsDir, "claudebox")
-	srcDir := filepath.Join(home, ".claude", "skills", "claudebox")
-
-	if _, err := os.Stat(srcDir); os.IsNotExist(err) {
-		fmt.Fprintf(os.Stderr, "warn: source skill not found at %s, skipping copy\n", srcDir)
-	} else if err != nil {
-		fmt.Fprintf(os.Stderr, "Error: could not stat %s: %v\n", srcDir, err)
-		return 1
-	} else {
-		// Remove existing copy so stale files don't linger
-		os.RemoveAll(destDir)
-		if err := copyDir(srcDir, destDir); err != nil {
-			fmt.Fprintf(os.Stderr, "Error: could not copy skill directory: %v\n", err)
-			return 1
-		}
-		fmt.Printf("copied: %s → %s\n", srcDir, destDir)
-
-		// Append detected host tool versions to the copied skill
-		versions := detectToolVersions(defaultTools, runCmd)
-		if len(versions) > 0 {
-			skillFile := filepath.Join(destDir, "SKILL.md")
-			f, err := os.OpenFile(skillFile, os.O_APPEND|os.O_WRONLY, 0644)
-			if err == nil {
-				section := "\n## Host Environment\n\nThe host machine has these development tools installed. When adding system packages to `.claudebox/Dockerfile`, match these versions where possible.\n\n"
-				section += strings.Join(versions, "\n") + "\n"
-				_, _ = f.WriteString(section)
-				f.Close()
-			}
-		}
-	}
-
-	// 5. Copy ~/.claude/skills/continuous-learning → .claude/skills/continuous-learning (always overwrite)
-	clDestDir := filepath.Join(skillsDir, "continuous-learning")
-	clSrcDir := filepath.Join(home, ".claude", "skills", "continuous-learning")
-
-	if _, err := os.Stat(clSrcDir); os.IsNotExist(err) {
-		fmt.Fprintf(os.Stderr, "warn: continuous-learning skill not found at %s, skipping copy\n", clSrcDir)
-	} else if err != nil {
-		fmt.Fprintf(os.Stderr, "Error: could not stat %s: %v\n", clSrcDir, err)
-		return 1
-	} else {
-		os.RemoveAll(clDestDir)
-		if err := copyDir(clSrcDir, clDestDir); err != nil {
-			fmt.Fprintf(os.Stderr, "Error: could not copy continuous-learning skill: %v\n", err)
-			return 1
-		}
-		fmt.Printf("copied: %s → %s\n", clSrcDir, clDestDir)
-	}
-
-	// 6. Create/update .claude/.gitignore with sessions/ and learning/ entries
-	gitignorePath := filepath.Join(root, ".claude", ".gitignore")
+	gitignorePath := filepath.Join(claudeDir, ".gitignore")
 	requiredEntries := []string{"sessions/", "learning/"}
 
 	if _, err := os.Stat(gitignorePath); err == nil {
@@ -256,39 +128,6 @@ func initCommand(getGitRoot func() (string, error), getHome func() (string, erro
 	return 0
 }
 
-// copyDir recursively copies src directory to dst.
-func copyDir(src, dst string) error {
-	return filepath.WalkDir(src, func(path string, d fs.DirEntry, err error) error {
-		if err != nil {
-			return err
-		}
-		rel, err := filepath.Rel(src, path)
-		if err != nil {
-			return err
-		}
-		target := filepath.Join(dst, rel)
-
-		if d.IsDir() {
-			return os.MkdirAll(target, 0755)
-		}
-
-		srcFile, err := os.Open(path)
-		if err != nil {
-			return err
-		}
-		defer srcFile.Close()
-
-		dstFile, err := os.Create(target)
-		if err != nil {
-			return err
-		}
-		defer dstFile.Close()
-
-		_, err = io.Copy(dstFile, srcFile)
-		return err
-	})
-}
-
 // execGitRoot returns the git repository root for the current directory.
 func execGitRoot() (string, error) {
 	out, err := exec.Command("git", "rev-parse", "--show-toplevel").Output()
@@ -301,9 +140,4 @@ func execGitRoot() (string, error) {
 		root = root[:len(root)-1]
 	}
 	return root, nil
-}
-
-// userHomeDir wraps os.UserHomeDir for test injection.
-func userHomeDir() (string, error) {
-	return os.UserHomeDir()
 }

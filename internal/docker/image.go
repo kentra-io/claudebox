@@ -13,8 +13,13 @@ func EnsureImage(cmd Commander, imageName string) error {
 	return fmt.Errorf("image %q not found locally. Run 'cb build' first", imageName)
 }
 
-// BuildImage builds a Docker image from a Dockerfile.
-func BuildImage(cmd Commander, contextDir, dockerfile, tag string) error {
+// BuildImage builds a Docker image from a Dockerfile. Extra flags (e.g.
+// --build-arg KEY=VAL) can be passed via extraArgs; they are inserted before
+// the context directory.
+func BuildImage(cmd Commander, contextDir, dockerfile, tag string, extraArgs ...string) error {
 	fmt.Printf("Building %s ...\n", tag)
-	return runDocker(cmd, "build", "-t", tag, "-f", dockerfile, contextDir)
+	args := []string{"build", "-t", tag, "-f", dockerfile}
+	args = append(args, extraArgs...)
+	args = append(args, contextDir)
+	return runDocker(cmd, args...)
 }

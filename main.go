@@ -28,6 +28,7 @@ Usage:
   cb worktree rm <branch>      Remove a worktree and delete its branch
   cb worktree prune            Remove all merged worktrees
   cb completion [bash|zsh|fish]  Print shell completion script
+  cb guard [--force]   Check for active sessions before destructive operations
 
 Options:
   --help, -h          Show this help message
@@ -86,18 +87,29 @@ func run(args []string) int {
 		return cmd.InitCommand()
 
 	case "build":
+		// Check for claudebox source tree first (proxy/ + container/ Dockerfiles).
+		root, isSource := findClaudeboxRoot()
+		if isSource {
+			if rc := cmd.BuildCommand(realCmd(), root); rc != 0 {
+				return rc
+			}
+			// Also build project image if .claudebox/Dockerfile exists in the source tree.
+			if projectRoot, found := config.FindClaudeboxDir(""); found {
+				dockerfile := filepath.Join(projectRoot, ".claudebox", "Dockerfile")
+				if _, err := os.Stat(dockerfile); err == nil {
+					return cmd.BuildProjectImageCommand(realCmd(), projectRoot, naming.CanonicalProjectRoot(projectRoot))
+				}
+			}
+			return 0
+		}
 		if projectRoot, found := config.FindClaudeboxDir(""); found {
 			dockerfile := filepath.Join(projectRoot, ".claudebox", "Dockerfile")
 			if _, err := os.Stat(dockerfile); err == nil {
 				return cmd.BuildProjectImageCommand(realCmd(), projectRoot, naming.CanonicalProjectRoot(projectRoot))
 			}
 		}
-		root, found := findClaudeboxRoot()
-		if !found {
-			fmt.Fprintln(os.Stderr, "Nothing to build. To build a project-specific image, create .claudebox/Dockerfile.\nTo build base images, run 'cb build' from the claudebox source tree.")
-			return 1
-		}
-		return cmd.BuildCommand(realCmd(), root)
+		fmt.Fprintln(os.Stderr, "Nothing to build. To build a project-specific image, create .claudebox/Dockerfile.\nTo build base images, run 'cb build' from the claudebox source tree.")
+		return 1
 
 	case "worktree", "wt":
 		action := ""
@@ -109,6 +121,10 @@ func run(args []string) int {
 			branch = args[2]
 		}
 		return cmd.WorktreeCommand(realCmd(), action, branch)
+
+	case "guard":
+		force := len(args) > 1 && args[1] == "--force"
+		return cmd.GuardCommand(realCmd(), force)
 
 	case "completion":
 		shell := ""

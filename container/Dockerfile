@@ -36,11 +36,6 @@ RUN install -m 0755 -d /etc/apt/keyrings \
   && apt-get install -y --no-install-recommends docker-ce-cli docker-compose-plugin \
   && rm -rf /var/lib/apt/lists/*
 
-# Claude Code CLI (installs to /root/.local/bin/claude)
-RUN curl -fsSL https://claude.ai/install.sh | bash \
-  && cp /root/.local/bin/claude /usr/local/bin/claude \
-  && chmod +x /usr/local/bin/claude
-
 # Docker Compose bridge helper (connects agent to compose networks + socat forwarding)
 COPY dcompose-bridge /usr/local/bin/dcompose-bridge
 RUN chmod +x /usr/local/bin/dcompose-bridge
@@ -63,6 +58,18 @@ RUN mkdir -p /home/agent/.local/bin /home/agent/workspace \
 
 USER agent
 WORKDIR /home/agent
+
+# Claude Code CLI — installed AS the agent user so the native install lands at
+# /home/agent/.local/bin/claude with its /home/agent/.local/share/claude support
+# directory. Claude Code >=2.1.195 runs a startup self-check on this canonical
+# location; a root-owned copy elsewhere triggers a "missing or broken" warning
+# and breaks the in-place auto-updater. /home/agent/.local/bin is already first
+# on PATH (see ENV above), so this binary is what `docker exec ... claude` runs.
+# CLAUDE_CACHEBUST is set to a fresh value on every build so this layer is never
+# cached — ensuring we always pull the latest Claude Code release.
+ARG CLAUDE_CACHEBUST=unset
+RUN echo "claude cachebust: ${CLAUDE_CACHEBUST}" \
+  && curl -fsSL https://claude.ai/install.sh | bash
 
 ENTRYPOINT ["tail"]
 CMD ["-f", "/dev/null"]

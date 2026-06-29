@@ -119,6 +119,9 @@ func (p *MCPProvisioner) Provision(name string) error {
 
 	reconstructed := map[string]interface{}{
 		"hasCompletedOnboarding": true,
+		// Opts out of the Opus 4.7 "launch effort" pin, which otherwise overrides
+		// settings.json's effortLevel with xhigh on every fresh container.
+		"unpinOpus47LaunchEffort": true,
 		"mcpServers": map[string]interface{}{
 			p.ProjectPath: projectEntry,
 		},
@@ -202,7 +205,15 @@ jq --arg pre 'bash %s pre' --arg post 'bash %s post' '
 		return fmt.Errorf("inject continuous learning hooks: %w", err)
 	}
 
-	// 2. Create the learning directory structure and config with observer enabled.
+	// 2. Create the learning directory structure and config.
+	return SetupContinuousLearningDirs(cmd, containerName, projectPath)
+}
+
+// SetupContinuousLearningDirs creates the learning directory structure and
+// config.json with the observer enabled. This can be called independently
+// of hook injection (e.g., in bind-mount mode where the host settings.json
+// already has hooks configured).
+func SetupContinuousLearningDirs(cmd Commander, containerName, projectPath string) error {
 	learningDir := projectPath + "/.claude/learning"
 	setupScript := fmt.Sprintf(`mkdir -p %s/instincts/personal %s/instincts/inherited %s/observations.archive %s/evolved/skills %s/evolved/commands %s/evolved/agents
 cat > %s/config.json <<'EOF'
@@ -306,9 +317,15 @@ func ProvisionKeychainCredentials(cmd Commander, containerName string) error {
 		return fmt.Errorf("failed to provision credentials into container: %w", err)
 	}
 
-	// Write .claude.json (onboarding marker)
+	// Write .claude.json (onboarding marker).
+	// unpinOpus47LaunchEffort: true opts out of the Opus 4.7 "launch effort" pin;
+	// otherwise Claude Code overrides settings.json's effortLevel with xhigh on
+	// every fresh container.
 	// json.MarshalIndent cannot fail on a simple map[string]bool literal
-	claudeJSON, _ := json.MarshalIndent(map[string]bool{"hasCompletedOnboarding": true}, "", "  ")
+	claudeJSON, _ := json.MarshalIndent(map[string]bool{
+		"hasCompletedOnboarding":  true,
+		"unpinOpus47LaunchEffort": true,
+	}, "", "  ")
 	if err := runDockerWithInput(cmd, string(claudeJSON),
 		"exec", "-i", containerName,
 		"sh", "-c", "cat > /home/agent/.claude.json"); err != nil {

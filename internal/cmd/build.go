@@ -1,9 +1,12 @@
 package cmd
 
 import (
+	"encoding/json"
 	"fmt"
+	"net/http"
 	"os"
 	"path/filepath"
+	"time"
 
 	"kentra.io/claudebox/internal/docker"
 	"kentra.io/claudebox/internal/naming"
@@ -52,5 +55,39 @@ func buildImageIfExists(cmd docker.Commander, root, subdir, tag string) error {
 		fmt.Fprintf(os.Stderr, "%s Dockerfile not found at %s, skipping.\n", subdir, dockerfile)
 		return nil
 	}
-	return docker.BuildImage(cmd, dir, dockerfile, tag)
+	// For the agent image, set CLAUDE_CACHEBUST to the latest published Claude
+	// Code version. When the version is stable, the cachebust value stays the
+	// same and Docker reuses the layer; when Claude releases a new version,
+	// the value changes and the layer rebuilds. Falls back to a timestamp on
+	// fetch failure (always-rebuild) rather than risking a stale cache.
+	var extra []string
+	if subdir == "container" {
+		bust := latestClaudeVersion()
+		if bust == "" {
+			bust = fmt.Sprintf("ts-%d", time.Now().Unix())
+		}
+		extra = []string{"--build-arg", "CLAUDE_CACHEBUST=" + bust}
+	}
+	return docker.BuildImage(cmd, dir, dockerfile, tag, extra...)
+}
+
+// latestClaudeVersion queries the npm registry for the latest published
+// @anthropic-ai/claude-code version. Returns "" on any error.
+func latestClaudeVersion() string {
+	client := &http.Client{Timeout: 3 * time.Second}
+	resp, err := client.Get("https://registry.npmjs.org/@anthropic-ai/claude-code/latest")
+	if err != nil {
+		return ""
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return ""
+	}
+	var data struct {
+		Version string `json:"version"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&data); err != nil {
+		return ""
+	}
+	return data.Version
 }

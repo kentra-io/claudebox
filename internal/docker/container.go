@@ -9,15 +9,18 @@ import (
 
 // ContainerOpts holds all parameters for creating a container.
 type ContainerOpts struct {
-	Name          string
-	ImageName     string
-	ProjectPath   string
-	GitDir        string
-	GitRoot       string
-	Worktree      string
-	ComposePrefix string
-	NetworkName   string
-	Config        config.Config
+	Name           string
+	ImageName      string
+	ProjectPath    string
+	GitDir         string
+	GitRoot        string
+	Worktree       string
+	ComposePrefix  string
+	NetworkName    string
+	HostHome       string // host user home (e.g. /Users/jony); used for mount targets
+	ClaudeDirMount string // host path to ~/.claude; if non-empty, bind-mounted at <HostHome>/.claude
+	AgentsDirMount string // host path to ~/.agents; if non-empty, bind-mounted at <HostHome>/.agents
+	Config         config.Config
 }
 
 // CreateContainer creates and starts a new claudebox container.
@@ -47,6 +50,16 @@ func CreateContainer(cmd Commander, opts ContainerOpts) error {
 		args = append(args, "-v", fmt.Sprintf("%s:%s", opts.GitRoot, opts.GitRoot))
 	} else {
 		args = append(args, "-v", fmt.Sprintf("%s:%s", opts.ProjectPath, opts.ProjectPath))
+	}
+
+	// Bind-mount host's ~/.claude and ~/.agents at their host paths so that
+	// absolute paths in settings.json resolve naturally. A symlink provisioner
+	// creates /home/agent/.claude → <hostHome>/.claude (no root needed).
+	if opts.ClaudeDirMount != "" && opts.HostHome != "" {
+		args = append(args, "-v", fmt.Sprintf("%s:%s/.claude", opts.ClaudeDirMount, opts.HostHome))
+	}
+	if opts.AgentsDirMount != "" && opts.HostHome != "" {
+		args = append(args, "-v", fmt.Sprintf("%s:%s/.agents", opts.AgentsDirMount, opts.HostHome))
 	}
 
 	args = append(args,
@@ -150,4 +163,57 @@ func ContainerExists(cmd Commander, name string) bool {
 // StartContainer starts an existing stopped container.
 func StartContainer(cmd Commander, name string) error {
 	return runDocker(cmd, "start", name)
+}
+
+// HasActiveSessions returns running claudebox containers that have an active
+// Claude Code process (claude/node). It lists running managed containers, then
+// checks each for a claude process via "docker top".
+func HasActiveSessions(cmd Commander) ([]ContainerInfo, error) {
+	stdout, _, exitCode, err := cmd.Run("docker", "ps",
+		"--filter", "label=claudebox.managed=true",
+		"--format", `{{.Names}}\t{{.Status}}\t{{.Label "claudebox.project-path"}}\t{{.Label "claudebox.worktree"}}`)
+	if err != nil {
+		return nil, err
+	}
+	if exitCode != 0 {
+		return nil, fmt.Errorf("docker ps exited %d", exitCode)
+	}
+
+	stdout = strings.TrimSpace(stdout)
+	if stdout == "" {
+		return nil, nil
+	}
+
+	var active []ContainerInfo
+	for _, line := range strings.Split(stdout, "\n") {
+		parts := strings.Split(line, "\t")
+		if len(parts) < 4 {
+			continue
+		}
+		name := parts[0]
+		if hasClaudeProcess(cmd, name) {
+			active = append(active, ContainerInfo{
+				Name:        name,
+				Status:      parts[1],
+				ProjectPath: parts[2],
+				Worktree:    parts[3],
+			})
+		}
+	}
+	return active, nil
+}
+
+// hasClaudeProcess checks if a container has a running claude process.
+func hasClaudeProcess(cmd Commander, containerName string) bool {
+	stdout, _, exitCode, _ := cmd.Run("docker", "top", containerName)
+	if exitCode != 0 {
+		return false
+	}
+	for _, line := range strings.Split(stdout, "\n") {
+		lower := strings.ToLower(line)
+		if strings.Contains(lower, "claude") {
+			return true
+		}
+	}
+	return false
 }

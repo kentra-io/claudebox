@@ -23,8 +23,8 @@ func testGetenv() func(string) string {
 }
 
 // newRunCommandMock returns a MockCommander that handles the full RunCommand
-// happy path (new container) using matchers for concurrent calls and sequential
-// results for the deterministic portion.
+// happy path (new container, bind-mount mode) using matchers for concurrent
+// calls and sequential results for the deterministic portion.
 func newRunCommandMock() *docker.MockCommander {
 	return &docker.MockCommander{
 		Matchers: []docker.MockMatcher{
@@ -41,6 +41,8 @@ func newRunCommandMock() *docker.MockCommander {
 			{Name: "security", Result: docker.MockResult{
 				Stdout: `{"claudeAiOauth":{"accessToken":"tok"}}`, ExitCode: 0,
 			}},
+			// Git identity reads (bind-mount mode)
+			{Name: "git", ArgPat: "config --global", Result: docker.MockResult{ExitCode: 1}},
 		},
 		Results: []docker.MockResult{
 			// Agent IsRunning → false (concurrent, falls to sequential because
@@ -50,21 +52,11 @@ func newRunCommandMock() *docker.MockCommander {
 			{ExitCode: 0},
 			// docker start
 			{ExitCode: 0},
-			// copyClaudeDir (tar | docker exec)
-			{ExitCode: 0},
-			// copyClaudeDir (sed settings.json rewrite)
+			// home symlink provisioner (bind-mount mode)
 			{ExitCode: 0},
 			// docker exec credentials
 			{ExitCode: 0},
 			// docker exec .claude.json
-			{ExitCode: 0},
-			// idle notification hook
-			{ExitCode: 0},
-			// session capture hook
-			{ExitCode: 0},
-			// continuous learning hook wiring
-			{ExitCode: 0},
-			// continuous learning dir setup
 			{ExitCode: 0},
 			// docker exec -it claude (interactive)
 			{ExitCode: 0},
@@ -182,6 +174,8 @@ func TestRunCommandRestartsStoppedContainer(t *testing.T) {
 			{Name: "security", Result: docker.MockResult{
 				Stdout: `{"claudeAiOauth":{"accessToken":"tok"}}`, ExitCode: 0,
 			}},
+			// Git identity reads (bind-mount mode)
+			{Name: "git", ArgPat: "config --global", Result: docker.MockResult{ExitCode: 1}},
 		},
 		Results: []docker.MockResult{
 			// Agent IsRunning → false
@@ -190,15 +184,11 @@ func TestRunCommandRestartsStoppedContainer(t *testing.T) {
 			{ExitCode: 1, Stderr: "name is already in use"},
 			// docker start (restart the stopped container)
 			{ExitCode: 0},
-			// copyClaudeDir (tar | docker exec)
-			{ExitCode: 0},
-			// copyClaudeDir (sed settings.json rewrite)
+			// home symlink provisioner (bind-mount mode)
 			{ExitCode: 0},
 			// docker exec credentials
 			{ExitCode: 0},
 			// docker exec .claude.json
-			{ExitCode: 0},
-			// idle notification hook
 			{ExitCode: 0},
 			// docker exec -it claude (interactive)
 			{ExitCode: 0},
@@ -259,6 +249,8 @@ func TestRunCommandUsesProjectImage(t *testing.T) {
 			{Name: "security", Result: docker.MockResult{
 				Stdout: `{"claudeAiOauth":{"accessToken":"tok"}}`, ExitCode: 0,
 			}},
+			// Git identity reads (bind-mount mode)
+			{Name: "git", ArgPat: "config --global", Result: docker.MockResult{ExitCode: 1}},
 		},
 		Results: []docker.MockResult{
 			// Agent IsRunning → false
@@ -267,15 +259,11 @@ func TestRunCommandUsesProjectImage(t *testing.T) {
 			{ExitCode: 0},
 			// docker start
 			{ExitCode: 0},
-			// copyClaudeDir (tar | docker exec)
-			{ExitCode: 0},
-			// copyClaudeDir (sed settings.json rewrite)
+			// home symlink provisioner (bind-mount mode)
 			{ExitCode: 0},
 			// docker exec credentials
 			{ExitCode: 0},
 			// docker exec .claude.json
-			{ExitCode: 0},
-			// idle notification hook
 			{ExitCode: 0},
 			// docker exec -it claude (interactive)
 			{ExitCode: 0},
@@ -306,6 +294,66 @@ func TestRunCommandUsesProjectImage(t *testing.T) {
 	}
 	if !found {
 		t.Fatal("docker create call not found")
+	}
+}
+
+func TestRunCommandBindMountSkipsHookInjection(t *testing.T) {
+	mock := &docker.MockCommander{
+		Matchers: []docker.MockMatcher{
+			// Concurrent: EnsureImage, EnsureNetwork, agent IsRunning
+			{Name: "docker", ArgPat: "image inspect", Result: docker.MockResult{ExitCode: 0}},
+			{Name: "docker", ArgPat: "network inspect", Result: docker.MockResult{ExitCode: 0}},
+			// Proxy IsRunning → true
+			{Name: "docker", ArgPat: "claudebox-socket-proxy", Result: docker.MockResult{Stdout: "true\n", ExitCode: 0}},
+			// CheckAuthStatus → logged in
+			{Name: "claude", ArgPat: "auth status", Result: docker.MockResult{
+				Stdout: `{"loggedIn":true}`, ExitCode: 0,
+			}},
+			// Credentials from Keychain
+			{Name: "security", Result: docker.MockResult{
+				Stdout: `{"claudeAiOauth":{"accessToken":"tok"}}`, ExitCode: 0,
+			}},
+			// Git identity reads (bind-mount mode)
+			{Name: "git", ArgPat: "config --global", Result: docker.MockResult{ExitCode: 1}},
+		},
+		Results: []docker.MockResult{
+			// Agent IsRunning → false
+			{Stdout: "false\n", ExitCode: 0},
+			// docker create
+			{ExitCode: 0},
+			// docker start
+			{ExitCode: 0},
+			// home symlink provisioner
+			{ExitCode: 0},
+			// docker exec credentials
+			{ExitCode: 0},
+			// docker exec .claude.json
+			{ExitCode: 0},
+			// docker exec -it claude (interactive)
+			{ExitCode: 0},
+		},
+	}
+
+	cfg := config.Defaults() // default is bind-mount
+
+	exitCode := RunCommand(mock, cfg, testGetenv())
+	if exitCode != 0 {
+		t.Fatalf("expected exit 0, got %d", exitCode)
+	}
+
+	// Verify no hook injection calls (no jq/settings.json manipulation)
+	for _, call := range mock.Calls {
+		args := strings.Join(call.Args, " ")
+		if strings.Contains(args, "settings.json") && strings.Contains(args, "jq") {
+			t.Fatalf("bind mount mode should not inject hooks: %s", args)
+		}
+	}
+
+	// Verify no CopyClaudeDir calls
+	for _, call := range mock.Calls {
+		if call.Name == "sh" {
+			t.Fatalf("bind mount mode should not invoke sh (CopyClaudeDir): %v", call.Args)
+		}
 	}
 }
 
@@ -431,7 +479,12 @@ func TestBuildContextBundleLegacy(t *testing.T) {
 		},
 	}
 
+	legacyTrue := true
+	falseVal := false
 	cfg := config.Defaults()
+	cfg.Provisioning.LegacyClaudeDir = &legacyTrue
+	cfg.Provisioning.BindClaudeDir = &falseVal
+
 	bundle := buildContextBundle(mock, cfg, "/proj")
 	if err := bundle.Provision("c"); err != nil {
 		t.Fatal(err)
@@ -442,6 +495,50 @@ func TestBuildContextBundleLegacy(t *testing.T) {
 	}
 	if mock.Calls[0].Name != "security" {
 		t.Fatalf("first call should be security, got %q", mock.Calls[0].Name)
+	}
+}
+
+func TestBuildContextBundleBindMount(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("HOME", dir)
+
+	credJSON := `{"claudeAiOauth":{"accessToken":"tok"}}`
+	mock := &docker.MockCommander{
+		Matchers: []docker.MockMatcher{
+			{Name: "git", ArgPat: "config --global", Result: docker.MockResult{ExitCode: 1}},
+		},
+		Results: []docker.MockResult{
+			{ExitCode: 0},                   // docker exec (home symlink)
+			{Stdout: credJSON, ExitCode: 0}, // security find-generic-password
+			{ExitCode: 0},                   // docker exec (credentials.json)
+			{ExitCode: 0},                   // docker exec (.claude.json)
+		},
+	}
+
+	cfg := config.Defaults() // default is now bind-mount
+
+	bundle := buildContextBundle(mock, cfg, "/proj")
+	if err := bundle.Provision("c"); err != nil {
+		t.Fatal(err)
+	}
+
+	// Should have: docker exec symlink + security + docker exec credentials + docker exec .claude.json + 2 git config reads
+	if len(mock.Calls) != 6 {
+		t.Fatalf("expected 6 calls, got %d", len(mock.Calls))
+	}
+	// First call should be the home symlink provisioner
+	if mock.Calls[0].Name != "docker" {
+		t.Fatalf("first call should be docker (symlink), got %q", mock.Calls[0].Name)
+	}
+	symlinkArgs := strings.Join(mock.Calls[0].Args, " ")
+	if !strings.Contains(symlinkArgs, "ln -sfn") || !strings.Contains(symlinkArgs, "/home/agent/.claude") {
+		t.Fatalf("first call should create home symlink: %s", symlinkArgs)
+	}
+	// Should NOT have CopyClaudeDir calls (sh -c with tar)
+	for _, call := range mock.Calls {
+		if call.Name == "sh" {
+			t.Fatalf("bind mount mode should not invoke sh (CopyClaudeDir): %v", call.Args)
+		}
 	}
 }
 
@@ -470,6 +567,7 @@ func TestBuildContextBundleNonLegacy(t *testing.T) {
 	falseVal := false
 	cfg := config.Defaults()
 	cfg.Provisioning.LegacyClaudeDir = &falseVal
+	cfg.Provisioning.BindClaudeDir = &falseVal
 	cfg.Provisioning.Elements = []string{"mcp_servers"}
 
 	bundle := buildContextBundle(mock, cfg, "/proj")
