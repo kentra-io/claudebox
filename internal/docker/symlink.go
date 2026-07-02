@@ -25,9 +25,14 @@ func (p *HomeSymlinkProvisioner) Provision(containerName string) error {
 	// the bind mount target resolves (Docker creates it, but the symlink
 	// source /home/agent/.claude may not exist yet).
 	parentDir := filepath.Dir(p.HostHome)
-	script := fmt.Sprintf(`mkdir -p %q && ln -sfn %q /home/agent/.claude`, parentDir, filepath.Join(p.HostHome, ".claude"))
+	// A pre-existing real directory at the link path makes `ln -sfn` nest the
+	// link inside it (/home/agent/.claude/.claude) and exit 0, so remove the
+	// path first. This never touches the bind-mounted data, which lives at
+	// the host path (e.g. /Users/jony/.claude); removing a symlink argument
+	// (no trailing slash) unlinks the symlink itself without recursing.
+	script := fmt.Sprintf(`mkdir -p %q && rm -rf /home/agent/.claude && ln -sfn %q /home/agent/.claude`, parentDir, filepath.Join(p.HostHome, ".claude"))
 	if p.HasAgents {
-		script += fmt.Sprintf(` && ln -sfn %q /home/agent/.agents`, filepath.Join(p.HostHome, ".agents"))
+		script += fmt.Sprintf(` && rm -rf /home/agent/.agents && ln -sfn %q /home/agent/.agents`, filepath.Join(p.HostHome, ".agents"))
 	}
 	if err := runDocker(p.Cmd, "exec", containerName, "sh", "-c", script); err != nil {
 		return fmt.Errorf("create home symlink: %w", err)
