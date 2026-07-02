@@ -174,6 +174,8 @@ provisioning: { legacy_claude_dir: true, elements: [] }
 docker: { testcontainers: false }
 ```
 
+`env` VALUES support host-environment interpolation at load time: `${VAR}` / `$VAR` is expanded from the host environment (`$$` yields a literal `$`; keys are never expanded). A reference to an unset variable is a hard error naming the env key and the missing variable, e.g. `env "GH_TOKEN": references unset variable "KENTRA_BOT_GH_TOKEN"`. A variable set to empty string counts as unset (the `func(string) string` lookup can't distinguish the two).
+
 ### Container labels
 
 All agent containers get: `claudebox.managed=true`, `claudebox.project-path`, `claudebox.compose-prefix`, `claudebox.worktree`. Testcontainers-enabled containers also get `claudebox.allow-port-publish=true`. The proxy uses these for worktree isolation filtering and port binding exceptions.

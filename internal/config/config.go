@@ -5,6 +5,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"gopkg.in/yaml.v3"
 )
@@ -116,7 +117,8 @@ func Defaults() Config {
 
 // Load searches upward from dir for claudebox.yaml and returns the merged config.
 // If dir is empty, uses the current working directory.
-func Load(dir string) (Config, error) {
+// An optional getenv function can be passed for testing; defaults to os.Getenv.
+func Load(dir string, getenv ...func(string) string) (Config, error) {
 	if dir == "" {
 		var err error
 		dir, err = os.Getwd()
@@ -139,11 +141,18 @@ func Load(dir string) (Config, error) {
 	}
 	defer f.Close()
 
-	return LoadFrom(f)
+	return LoadFrom(f, getenv...)
 }
 
 // LoadFrom reads a config from a reader and merges with defaults.
-func LoadFrom(r io.Reader) (Config, error) {
+// Env values support host-environment interpolation via ${VAR} / $VAR
+// syntax; see the expansion after the Env merge below.
+// An optional getenv function can be passed for testing; defaults to os.Getenv.
+func LoadFrom(r io.Reader, getenv ...func(string) string) (Config, error) {
+	lookup := os.Getenv
+	if len(getenv) > 0 && getenv[0] != nil {
+		lookup = getenv[0]
+	}
 	cfg := Defaults()
 
 	data, err := io.ReadAll(r)
@@ -175,6 +184,35 @@ func LoadFrom(r io.Reader) (Config, error) {
 	}
 	for k, v := range overlay.Env {
 		cfg.Env[k] = v
+	}
+	// Expand host-environment references in env VALUES (keys are left as-is).
+	// ${VAR} and $VAR are expanded via os.Expand using the injected lookup.
+	// "$$" yields a literal "$": os.Expand parses it as the shell special
+	// variable "$", which we intercept below so it never hits the lookup or
+	// the missing-variable check.
+	// A referenced variable that resolves to the empty string is treated as
+	// unset and causes an error. NOTE: the injected lookup signature is
+	// func(string) string, which cannot distinguish set-but-empty from unset,
+	// so a variable deliberately set to "" is reported as missing.
+	for k, v := range cfg.Env {
+		if !strings.ContainsRune(v, '$') {
+			continue
+		}
+		var missing string
+		expanded := os.Expand(v, func(name string) string {
+			if name == "$" {
+				return "$"
+			}
+			val := lookup(name)
+			if val == "" && missing == "" {
+				missing = name
+			}
+			return val
+		})
+		if missing != "" {
+			return cfg, fmt.Errorf("env %q: references unset variable %q", k, missing)
+		}
+		cfg.Env[k] = expanded
 	}
 	if overlay.Claude.Model != "" {
 		cfg.Claude.Model = overlay.Claude.Model

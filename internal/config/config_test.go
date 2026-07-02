@@ -324,6 +324,82 @@ image: custom:latest
 	}
 }
 
+func TestLoadFromEnvInterpolation(t *testing.T) {
+	tests := []struct {
+		name    string
+		yaml    string
+		env     map[string]string
+		want    map[string]string
+		wantErr string
+	}{
+		{
+			name: "braced var set",
+			yaml: "env:\n  TOKEN: ${GH_TOKEN}\n",
+			env:  map[string]string{"GH_TOKEN": "secret123"},
+			want: map[string]string{"TOKEN": "secret123"},
+		},
+		{
+			name: "braceless var set",
+			yaml: "env:\n  TOKEN: $GH_TOKEN\n",
+			env:  map[string]string{"GH_TOKEN": "secret123"},
+			want: map[string]string{"TOKEN": "secret123"},
+		},
+		{
+			name:    "unset var errors",
+			yaml:    "env:\n  GH_TOKEN: ${KENTRA_BOT_GH_TOKEN}\n",
+			env:     map[string]string{},
+			wantErr: `env "GH_TOKEN": references unset variable "KENTRA_BOT_GH_TOKEN"`,
+		},
+		{
+			name: "literal value unchanged",
+			yaml: "env:\n  NODE_ENV: production\n",
+			env:  map[string]string{},
+			want: map[string]string{"NODE_ENV": "production"},
+		},
+		{
+			name: "mixed prefix and suffix",
+			yaml: "env:\n  URL: prefix-${HOST}-suffix\n",
+			env:  map[string]string{"HOST": "example.com"},
+			want: map[string]string{"URL": "prefix-example.com-suffix"},
+		},
+		{
+			name: "aliasing same source var",
+			yaml: "env:\n  A: ${SRC}\n  B: ${SRC}\n",
+			env:  map[string]string{"SRC": "shared"},
+			want: map[string]string{"A": "shared", "B": "shared"},
+		},
+		{
+			name: "double dollar literal",
+			yaml: "env:\n  PRICE: $$5\n",
+			env:  map[string]string{},
+			want: map[string]string{"PRICE": "$5"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			lookup := func(k string) string { return tt.env[k] }
+			cfg, err := LoadFrom(strings.NewReader(tt.yaml), lookup)
+			if tt.wantErr != "" {
+				if err == nil {
+					t.Fatalf("expected error %q, got nil", tt.wantErr)
+				}
+				if err.Error() != tt.wantErr {
+					t.Fatalf("error = %q, want %q", err.Error(), tt.wantErr)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			for k, want := range tt.want {
+				if cfg.Env[k] != want {
+					t.Fatalf("env[%q] = %q, want %q", k, cfg.Env[k], want)
+				}
+			}
+		})
+	}
+}
+
 func TestLoadFromProvisioningLegacyFalse(t *testing.T) {
 	yaml := `
 provisioning:
