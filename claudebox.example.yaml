@@ -19,7 +19,6 @@ claude:
   max_turns: 50
   system_prompt: ""               # Prepended to default system prompt
   idle_notification: true         # Ring terminal bell when Claude finishes a task
-  session_capture: true           # Copy session transcripts to .claude/sessions/
 
 # docker:
 #   testcontainers: false           # Enable for projects using testcontainers

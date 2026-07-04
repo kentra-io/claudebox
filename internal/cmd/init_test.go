@@ -36,11 +36,11 @@ func TestInitCommand(t *testing.T) {
 				if err := os.WriteFile(filepath.Join(dir, ".claudebox", "Dockerfile"), []byte("FROM test\n"), 0644); err != nil {
 					t.Fatal(err)
 				}
-				// Pre-create .gitignore with sessions/ and learning/
+				// Pre-create .gitignore with learning/
 				if err := os.MkdirAll(filepath.Join(dir, ".claude"), 0755); err != nil {
 					t.Fatal(err)
 				}
-				if err := os.WriteFile(filepath.Join(dir, ".claude", ".gitignore"), []byte("sessions/\nlearning/\n"), 0644); err != nil {
+				if err := os.WriteFile(filepath.Join(dir, ".claude", ".gitignore"), []byte("learning/\n"), 0644); err != nil {
 					t.Fatal(err)
 				}
 			},
@@ -48,7 +48,7 @@ func TestInitCommand(t *testing.T) {
 			wantOutput: []string{"skip: "},
 		},
 		{
-			name: "existing gitignore without sessions appends entry",
+			name: "existing gitignore appends learning entry",
 			setup: func(t *testing.T, dir string) {
 				claudeDir := filepath.Join(dir, ".claude")
 				if err := os.MkdirAll(claudeDir, 0755); err != nil {
@@ -59,7 +59,7 @@ func TestInitCommand(t *testing.T) {
 				}
 			},
 			wantExit:   0,
-			wantOutput: []string{"updated: ", "sessions/", "learning/"},
+			wantOutput: []string{"updated: ", "learning/"},
 		},
 		{
 			name:        "not a git repo prints error",
@@ -136,8 +136,8 @@ func TestInitCommand(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if string(giData) != "sessions/\nlearning/\n" {
-					t.Errorf(".gitignore content = %q, want %q", string(giData), "sessions/\nlearning/\n")
+				if string(giData) != "learning/\n" {
+					t.Errorf(".gitignore content = %q, want %q", string(giData), "learning/\n")
 				}
 			}
 		})

@@ -298,53 +298,6 @@ func TestInjectIdleNotificationHookFail(t *testing.T) {
 	}
 }
 
-func TestInjectSessionCaptureHookSuccess(t *testing.T) {
-	mock := &MockCommander{
-		Results: []MockResult{
-			{ExitCode: 0}, // docker exec sh -c
-		},
-	}
-
-	err := InjectSessionCaptureHook(mock, "test-container")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(mock.Calls) != 1 {
-		t.Fatalf("expected 1 call, got %d", len(mock.Calls))
-	}
-	if mock.Calls[0].Name != "docker" {
-		t.Fatalf("expected docker call, got %q", mock.Calls[0].Name)
-	}
-	args := strings.Join(mock.Calls[0].Args, " ")
-	if !strings.Contains(args, "CLAUDEBOX_SESSIONS_DIR") {
-		t.Fatalf("script should reference CLAUDEBOX_SESSIONS_DIR: %s", args)
-	}
-	// Should contain the JSONL copy logic (find newest .jsonl and cat it)
-	if !strings.Contains(args, ".jsonl") {
-		t.Fatalf("script should contain .jsonl copy logic: %s", args)
-	}
-	// Should write metadata header + transcript into a single file (cat >> )
-	if !strings.Contains(args, "cat") {
-		t.Fatalf("script should cat session transcript into output file: %s", args)
-	}
-}
-
-func TestInjectSessionCaptureHookFail(t *testing.T) {
-	mock := &MockCommander{
-		Results: []MockResult{
-			{ExitCode: 1, Stderr: "jq not found"},
-		},
-	}
-
-	err := InjectSessionCaptureHook(mock, "test-container")
-	if err == nil {
-		t.Fatal("expected error")
-	}
-	if !strings.Contains(err.Error(), "session capture") {
-		t.Fatalf("wrong error: %v", err)
-	}
-}
-
 func TestMCPProvisionerNoFile(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("HOME", dir)
@@ -616,7 +569,7 @@ func TestInjectContinuousLearningHooksHookFail(t *testing.T) {
 func TestInjectContinuousLearningHooksDirFail(t *testing.T) {
 	mock := &MockCommander{
 		Results: []MockResult{
-			{ExitCode: 0},                     // hook wiring succeeds
+			{ExitCode: 0},                      // hook wiring succeeds
 			{ExitCode: 1, Stderr: "mkdir err"}, // dir setup fails
 		},
 	}

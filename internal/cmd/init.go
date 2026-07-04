@@ -21,7 +21,6 @@ claude:
   max_turns: 50
   system_prompt: ""
   idle_notification: true
-  session_capture: true
   continuous_learning: true
 provisioning:
   bind_claude_dir: true
@@ -79,14 +78,14 @@ func initCommand(getGitRoot func() (string, error)) int {
 		fmt.Printf("created: %s\n", dockerfilePath)
 	}
 
-	// 3. Create/update .claude/.gitignore with sessions/ and learning/ entries
+	// 3. Create/update .claude/.gitignore with the learning/ entry
 	claudeDir := filepath.Join(root, ".claude")
 	if err := os.MkdirAll(claudeDir, 0755); err != nil {
 		fmt.Fprintf(os.Stderr, "Error: could not create %s: %v\n", claudeDir, err)
 		return 1
 	}
 	gitignorePath := filepath.Join(claudeDir, ".gitignore")
-	requiredEntries := []string{"sessions/", "learning/"}
+	requiredEntries := []string{"learning/"}
 
 	if _, err := os.Stat(gitignorePath); err == nil {
 		data, readErr := os.ReadFile(gitignorePath)

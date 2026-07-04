@@ -89,6 +89,28 @@ func detectFromPaths(gitRoot, cwd string) string {
 	return filepath.Base(cwd)
 }
 
+// WorktreeRoot returns the absolute path to the current worktree's top-level
+// directory (as opposed to the shared .git directory, which for submodules
+// and external worktrees lives outside the worktree). Returns "" on error.
+func WorktreeRoot() string {
+	return WorktreeRootIn("")
+}
+
+// WorktreeRootIn returns the absolute path to the worktree's top-level
+// directory for the given directory. If dir is empty, uses the current
+// working directory. Returns "" on error.
+func WorktreeRootIn(dir string) string {
+	cmd := exec.Command("git", "rev-parse", "--show-toplevel")
+	if dir != "" {
+		cmd.Dir = dir
+	}
+	out, err := cmd.Output()
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(string(out))
+}
+
 // resolveGitDir resolves a potentially relative git dir path against a base directory.
 func resolveGitDir(rawGitDir, baseDir string) string {
 	if filepath.IsAbs(rawGitDir) {

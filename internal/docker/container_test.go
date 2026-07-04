@@ -65,11 +65,6 @@ func TestCreateContainerArgs(t *testing.T) {
 		}
 	}
 
-	// No session env vars without GitRoot
-	if strings.Contains(args, "CLAUDEBOX_SESSIONS_DIR") {
-		t.Errorf("should not contain CLAUDEBOX_SESSIONS_DIR without GitRoot: %s", args)
-	}
-
 	// Verify docker start
 	startCall := mock.Calls[1]
 	if startCall.Args[0] != "start" || startCall.Args[1] != "claudebox-abc123" {
@@ -77,7 +72,56 @@ func TestCreateContainerArgs(t *testing.T) {
 	}
 }
 
-func TestCreateContainerGitRootMount(t *testing.T) {
+// TestCreateContainerSubmoduleMount covers a git submodule worktree: the
+// common git dir lives under the superproject's .git/modules/<name>, which
+// is outside the submodule's own worktree. Both the worktree and the git dir
+// must be mounted so the container can see the checked-out files and resolve
+// the .git file pointer.
+func TestCreateContainerSubmoduleMount(t *testing.T) {
+	mock := &MockCommander{
+		Results: []MockResult{
+			{ExitCode: 0}, // docker create
+			{ExitCode: 0}, // docker start
+		},
+	}
+
+	opts := ContainerOpts{
+		Name:          "claudebox-abc123",
+		ImageName:     "claudebox-agent:latest",
+		ProjectPath:   "/super/sub",
+		GitDir:        "/super/.git/modules/sub",
+		WorktreeRoot:  "/super/sub",
+		Worktree:      "main",
+		ComposePrefix: "claudebox-abc123",
+		NetworkName:   "claudebox-net",
+		Config:        config.Defaults(),
+	}
+
+	if err := CreateContainer(mock, opts); err != nil {
+		t.Fatal(err)
+	}
+
+	args := strings.Join(mock.Calls[0].Args, " ")
+	if !strings.Contains(args, "-v /super/sub:/super/sub") {
+		t.Errorf("missing worktree mount in: %s", args)
+	}
+	if !strings.Contains(args, "-v /super/.git/modules/sub:/super/.git/modules/sub") {
+		t.Errorf("missing git dir mount in: %s", args)
+	}
+	count := strings.Count(args, " -v ")
+	if count != 2 {
+		t.Errorf("expected 2 -v mounts, got %d in: %s", count, args)
+	}
+	if !strings.Contains(args, "-w /super/sub") {
+		t.Errorf("missing worktree workdir in: %s", args)
+	}
+}
+
+// TestCreateContainerExternalWorktreeMount covers the internal
+// `<git-root>/.worktrees/<branch>` layout (and `git worktree add` targets
+// generally): the shared .git directory lives at the main repo root, outside
+// the linked worktree, so it must be mounted alongside the worktree itself.
+func TestCreateContainerExternalWorktreeMount(t *testing.T) {
 	mock := &MockCommander{
 		Results: []MockResult{
 			{ExitCode: 0}, // docker create
@@ -90,7 +134,7 @@ func TestCreateContainerGitRootMount(t *testing.T) {
 		ImageName:     "claudebox-agent:latest",
 		ProjectPath:   "/repo/.worktrees/golang",
 		GitDir:        "/repo/.git",
-		GitRoot:       "/repo",
+		WorktreeRoot:  "/repo/.worktrees/golang",
 		Worktree:      "golang",
 		ComposePrefix: "claudebox-abc123",
 		NetworkName:   "claudebox-net",
@@ -102,29 +146,21 @@ func TestCreateContainerGitRootMount(t *testing.T) {
 	}
 
 	args := strings.Join(mock.Calls[0].Args, " ")
-	// Should mount the git root, not the worktree path
-	if !strings.Contains(args, "-v /repo:/repo") {
-		t.Errorf("missing git root mount in: %s", args)
+	if !strings.Contains(args, "-v /repo/.worktrees/golang:/repo/.worktrees/golang") {
+		t.Errorf("missing worktree mount in: %s", args)
 	}
-	// Should only have one -v mount
-	count := strings.Count(args, " -v ")
-	if count != 1 {
-		t.Errorf("expected 1 -v mount, got %d in: %s", count, args)
+	if !strings.Contains(args, "-v /repo/.git:/repo/.git") {
+		t.Errorf("missing git dir mount in: %s", args)
 	}
-	// Working dir should still be the worktree path
 	if !strings.Contains(args, "-w /repo/.worktrees/golang") {
 		t.Errorf("missing worktree workdir in: %s", args)
 	}
-	// Should have session env vars
-	if !strings.Contains(args, "CLAUDEBOX_SESSIONS_DIR=/repo/.claude/sessions") {
-		t.Errorf("missing CLAUDEBOX_SESSIONS_DIR in: %s", args)
-	}
-	if !strings.Contains(args, "CLAUDEBOX_WORKTREE=golang") {
-		t.Errorf("missing CLAUDEBOX_WORKTREE in: %s", args)
-	}
 }
 
-func TestCreateContainerGitRootSameAsProject(t *testing.T) {
+// TestCreateContainerNormalRepoSingleMount covers the common case: a plain
+// checkout where .git sits directly at the worktree root. The git dir is
+// already covered by the worktree mount, so only one -v is needed.
+func TestCreateContainerNormalRepoSingleMount(t *testing.T) {
 	mock := &MockCommander{
 		Results: []MockResult{
 			{ExitCode: 0}, // docker create
@@ -137,7 +173,7 @@ func TestCreateContainerGitRootSameAsProject(t *testing.T) {
 		ImageName:     "claudebox-agent:latest",
 		ProjectPath:   "/repo",
 		GitDir:        "/repo/.git",
-		GitRoot:       "/repo",
+		WorktreeRoot:  "/repo",
 		Worktree:      "main",
 		ComposePrefix: "claudebox-abc123",
 		NetworkName:   "claudebox-net",
@@ -149,20 +185,18 @@ func TestCreateContainerGitRootSameAsProject(t *testing.T) {
 	}
 
 	args := strings.Join(mock.Calls[0].Args, " ")
-	// Should only have one -v mount (git root == project path)
 	count := strings.Count(args, " -v ")
 	if count != 1 {
 		t.Errorf("expected 1 -v mount, got %d in: %s", count, args)
 	}
 	if !strings.Contains(args, "-v /repo:/repo") {
-		t.Errorf("missing project mount in: %s", args)
-	}
-	// Should have session env vars since GitRoot is set
-	if !strings.Contains(args, "CLAUDEBOX_SESSIONS_DIR=/repo/.claude/sessions") {
-		t.Errorf("missing CLAUDEBOX_SESSIONS_DIR in: %s", args)
+		t.Errorf("missing worktree mount in: %s", args)
 	}
 }
 
+// TestCreateContainerNoGitDir covers the non-git fallback: WorktreeRoot is
+// empty (naming.WorktreeRoot failed, e.g. not in a git repo), so ProjectPath
+// is mounted instead.
 func TestCreateContainerNoGitDir(t *testing.T) {
 	mock := &MockCommander{
 		Results: []MockResult{
@@ -189,6 +223,31 @@ func TestCreateContainerNoGitDir(t *testing.T) {
 	count := strings.Count(args, " -v ")
 	if count != 1 {
 		t.Errorf("expected 1 -v mount, got %d in: %s", count, args)
+	}
+	if !strings.Contains(args, "-v /projects/foo:/projects/foo") {
+		t.Errorf("missing project path mount in: %s", args)
+	}
+}
+
+func TestIsSubpath(t *testing.T) {
+	tests := []struct {
+		name          string
+		parent, child string
+		want          bool
+	}{
+		{"equal paths", "/repo", "/repo", true},
+		{"nested child", "/repo", "/repo/.git", true},
+		{"deeper nested child", "/repo/.worktrees/golang", "/repo/.worktrees/golang/.claude", true},
+		{"sibling outside parent", "/super/sub", "/super/.git/modules/sub", false},
+		{"unrelated path", "/repo", "/other/.git", false},
+		{"parent is prefix but not ancestor", "/repo", "/repository", false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := isSubpath(tt.parent, tt.child); got != tt.want {
+				t.Errorf("isSubpath(%q, %q) = %v, want %v", tt.parent, tt.child, got, tt.want)
+			}
+		})
 	}
 }
 

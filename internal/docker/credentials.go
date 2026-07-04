@@ -154,35 +154,6 @@ jq '.hooks.Stop = (.hooks.Stop // []) + [{"matcher":"","hooks":[{"type":"command
 	return nil
 }
 
-// InjectSessionCaptureHook installs a Claude Code Stop hook inside the container
-// that copies the session JSONL transcript and writes metadata to $CLAUDEBOX_SESSIONS_DIR
-// on task completion. Claude Code stores sessions as .jsonl files under
-// ~/.claude/projects/<encoded-path>/; the hook finds the most recently modified
-// one and copies it alongside a metadata JSON file.
-func InjectSessionCaptureHook(cmd Commander, containerName string) error {
-	// The hook command is a self-contained shell script that:
-	// 1. Finds the newest .jsonl session file in ~/.claude/projects/*/
-	// 2. Writes a metadata header line + the session transcript to a single .jsonl
-	hookCmd := `if [ -n "$CLAUDEBOX_SESSIONS_DIR" ]; then mkdir -p "$CLAUDEBOX_SESSIONS_DIR"; wt=${CLAUDEBOX_WORKTREE:-main}; out="$CLAUDEBOX_SESSIONS_DIR/$(date -u +%Y%m%d-%H%M%S)-${wt}.jsonl"; newest=$(find /home/agent/.claude/projects -name '*.jsonl' -not -name 'history.jsonl' -printf '%T@ %p\n' 2>/dev/null | sort -rn | head -1 | cut -d' ' -f2-); if [ -n "$newest" ] && [ -f "$newest" ]; then echo "{\"worktree\":\"$wt\",\"timestamp\":\"$(date -u +%Y-%m-%dT%H:%M:%SZ)\"}" > "$out" && cat "$newest" >> "$out"; fi; fi`
-
-	// Write hookCmd to a temp file via heredoc, then use jq --rawfile to read it.
-	// This avoids shell quoting issues (hookCmd contains single quotes and $variables).
-	// The heredoc delimiter is quoted ('CBHOOK') to prevent shell expansion of $variables.
-	script := fmt.Sprintf(`s=/home/agent/.claude/settings.json
-mkdir -p /home/agent/.claude
-[ -f "$s" ] || echo '{}' > "$s"
-cat > /tmp/.cb_hook <<'CBHOOK'
-%s
-CBHOOK
-jq --rawfile cmd /tmp/.cb_hook '.hooks.Stop = (.hooks.Stop // []) + [{"matcher":"","hooks":[{"type":"command","command":($cmd | rtrimstr("\n"))}]}]' "$s" > /tmp/.cb_sc && mv /tmp/.cb_sc "$s"
-rm -f /tmp/.cb_hook`, hookCmd)
-
-	if err := runDocker(cmd, "exec", containerName, "sh", "-c", script); err != nil {
-		return fmt.Errorf("inject session capture hook: %w", err)
-	}
-	return nil
-}
-
 // InjectContinuousLearningHooks installs PreToolUse and PostToolUse hooks
 // inside the container that capture tool-use observations for the continuous
 // learning system. It also creates the learning directory structure and a

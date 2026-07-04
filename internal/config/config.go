@@ -35,7 +35,7 @@ func (d DockerConfig) TestcontainersEnabled() bool {
 type ProvisioningConfig struct {
 	// LegacyClaudeDir copies ~/.claude wholesale when true (backward-compatible default).
 	// When false, use element-level provisioners listed in Elements.
-	LegacyClaudeDir *bool    `yaml:"legacy_claude_dir"`
+	LegacyClaudeDir *bool `yaml:"legacy_claude_dir"`
 	// BindClaudeDir bind-mounts the host's ~/.claude into the container instead of copying.
 	// When true, takes precedence over LegacyClaudeDir.
 	BindClaudeDir *bool    `yaml:"bind_claude_dir"`
@@ -71,13 +71,7 @@ type ClaudeConfig struct {
 	MaxTurns           int    `yaml:"max_turns"`
 	SystemPrompt       string `yaml:"system_prompt"`
 	IdleNotification   *bool  `yaml:"idle_notification"`
-	SessionCapture     *bool  `yaml:"session_capture"`
 	ContinuousLearning *bool  `yaml:"continuous_learning"`
-}
-
-// SessionCaptureEnabled returns true when SessionCapture is unset or explicitly true.
-func (c ClaudeConfig) SessionCaptureEnabled() bool {
-	return c.SessionCapture == nil || *c.SessionCapture
 }
 
 // ContinuousLearningEnabled returns true when ContinuousLearning is unset or explicitly true.
@@ -106,7 +100,6 @@ func Defaults() Config {
 			MaxTurns:           50,
 			SystemPrompt:       "",
 			IdleNotification:   boolPtr(true),
-			SessionCapture:     boolPtr(true),
 			ContinuousLearning: boolPtr(true),
 		},
 		Provisioning: ProvisioningConfig{
@@ -225,9 +218,6 @@ func LoadFrom(r io.Reader, getenv ...func(string) string) (Config, error) {
 	}
 	if overlay.Claude.IdleNotification != nil {
 		cfg.Claude.IdleNotification = overlay.Claude.IdleNotification
-	}
-	if overlay.Claude.SessionCapture != nil {
-		cfg.Claude.SessionCapture = overlay.Claude.SessionCapture
 	}
 	if overlay.Claude.ContinuousLearning != nil {
 		cfg.Claude.ContinuousLearning = overlay.Claude.ContinuousLearning
