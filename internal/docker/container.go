@@ -2,6 +2,7 @@ package docker
 
 import (
 	"fmt"
+	"path/filepath"
 	"strings"
 
 	"kentra.io/claudebox/internal/config"
@@ -13,7 +14,7 @@ type ContainerOpts struct {
 	ImageName      string
 	ProjectPath    string
 	GitDir         string
-	GitRoot        string
+	WorktreeRoot   string
 	Worktree       string
 	ComposePrefix  string
 	NetworkName    string
@@ -42,14 +43,19 @@ func CreateContainer(cmd Commander, opts ContainerOpts) error {
 		"--memory", opts.Config.Resources.Memory,
 	}
 
-	// Mount strategy: when in a worktree with a known git root, mount the
-	// entire git root so the container has access to .claude/sessions/ and
-	// sibling worktrees. Otherwise mount the project path (which already
-	// contains .git for main-branch and non-git cases).
-	if opts.GitRoot != "" && opts.GitRoot != opts.ProjectPath {
-		args = append(args, "-v", fmt.Sprintf("%s:%s", opts.GitRoot, opts.GitRoot))
-	} else {
-		args = append(args, "-v", fmt.Sprintf("%s:%s", opts.ProjectPath, opts.ProjectPath))
+	// Mount strategy: always mount the real worktree top-level directory so
+	// the container sees the actual working tree contents. For submodules
+	// and external `git worktree add` targets, the git dir lives outside the
+	// worktree (e.g. super/.git/modules/<name>), so it is mounted separately
+	// when it isn't already covered by the worktree mount.
+	mountRoot := opts.WorktreeRoot
+	if mountRoot == "" {
+		mountRoot = opts.ProjectPath
+	}
+	args = append(args, "-v", fmt.Sprintf("%s:%s", mountRoot, mountRoot))
+
+	if opts.GitDir != "" && !isSubpath(mountRoot, opts.GitDir) {
+		args = append(args, "-v", fmt.Sprintf("%s:%s", opts.GitDir, opts.GitDir))
 	}
 
 	// Bind-mount host's ~/.claude and ~/.agents at their host paths so that
@@ -69,14 +75,6 @@ func CreateContainer(cmd Commander, opts ContainerOpts) error {
 		"-e", "CLAUDEBOX_CONTAINER_NAME="+opts.Name,
 		"-e", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1",
 	)
-
-	// Session capture env vars (only when git root is known)
-	if opts.GitRoot != "" {
-		args = append(args,
-			"-e", "CLAUDEBOX_SESSIONS_DIR="+opts.GitRoot+"/.claude/sessions",
-			"-e", "CLAUDEBOX_WORKTREE="+opts.Worktree,
-		)
-	}
 
 	// Testcontainers support: label + env vars + host entry
 	if opts.Config.Docker.TestcontainersEnabled() {
@@ -100,6 +98,18 @@ func CreateContainer(cmd Commander, opts ContainerOpts) error {
 		return err
 	}
 	return runDocker(cmd, "start", opts.Name)
+}
+
+// isSubpath reports whether child is inside (or equal to) parent.
+func isSubpath(parent, child string) bool {
+	rel, err := filepath.Rel(parent, child)
+	if err != nil {
+		return false
+	}
+	if rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return false
+	}
+	return true
 }
 
 // DestroyContainer force-removes a container.

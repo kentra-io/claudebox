@@ -60,10 +60,6 @@ Each git worktree gets its own isolated container:
 - **`/tmp`** is a size-limited tmpfs (default 2GB)
 - **No privileged containers** — `--privileged` is blocked
 
-## Session Capture
-
-Claudebox records session transcripts to `.claude/sessions/` on task completion. This directory is `.gitignore`d and should not be committed. Sessions are stored as `.jsonl` files with a metadata header line followed by the raw Claude Code session transcript.
-
 ## Testcontainers
 
 [Testcontainers](https://testcontainers.com/) requires port publishing, which claudebox strips by default. To enable it, the **host user** must add this to their `claudebox.yaml`:
@@ -125,50 +121,6 @@ RUN apt-get update && apt-get install -y \
 Run `cb build` on the host to rebuild the image, then `cb rm && cb run` to start a fresh container.
 
 **User-space tools** (pip packages, npm packages, cargo crates used as libraries) can be installed normally at runtime — no Dockerfile change needed.
-
-## Continuous Learning
-
-Claudebox includes a continuous learning system that captures tool-use patterns and generates project-specific "instincts" — learned behaviors with confidence scoring.
-
-### How It Works
-
-1. **PreToolUse/PostToolUse hooks** capture every tool call to `.claude/learning/observations.jsonl` (secrets scrubbed)
-2. A **background observer** (Haiku-powered) periodically analyzes observations for recurring patterns
-3. Detected patterns become **instincts** stored in `.claude/learning/instincts/personal/`
-4. Instinct confidence scores (0.3–0.85) increase with repeated observations
-
-### Storage
-
-All data is project-scoped under `<git-root>/.claude/learning/`. This directory is gitignored.
-
-- `observations.jsonl` — raw tool-use events
-- `instincts/personal/` — learned instincts (markdown files with YAML frontmatter)
-- `instincts/inherited/` — imported instincts from other projects
-- `observer.log` — observer daemon log
-
-### CLI Commands
-
-```bash
-# Check status
-python3 .claude/skills/continuous-learning/scripts/instinct-cli.py status
-
-# Learn from historical sessions
-python3 .claude/skills/continuous-learning/scripts/instinct-cli.py retroactive
-
-# Prune stale instincts
-python3 .claude/skills/continuous-learning/scripts/instinct-cli.py prune
-```
-
-### Disabling
-
-Set `continuous_learning: false` in `claudebox.yaml` or `.claudebox/config.yaml`:
-
-```yaml
-claude:
-  continuous_learning: false
-```
-
-Then `cb rm && cb run` to recreate the container without the learning hooks.
 
 ## When to Use This Knowledge
 

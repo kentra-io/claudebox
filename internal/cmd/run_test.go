@@ -444,25 +444,6 @@ func TestRunCommandCreateFail(t *testing.T) {
 	}
 }
 
-func TestGitRootFromDir(t *testing.T) {
-	tests := []struct {
-		name     string
-		gitDir   string
-		expected string
-	}{
-		{"empty", "", ""},
-		{"normal repo", "/repo/.git", "/repo"},
-		{"nested repo", "/home/user/projects/myapp/.git", "/home/user/projects/myapp"},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			if got := gitRootFromDir(tt.gitDir); got != tt.expected {
-				t.Fatalf("gitRootFromDir(%q) = %q, want %q", tt.gitDir, got, tt.expected)
-			}
-		})
-	}
-}
-
 func TestBuildContextBundleLegacy(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("HOME", dir) // no ~/.claude → ClaudeDirProvisioner is a noop

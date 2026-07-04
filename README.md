@@ -82,7 +82,6 @@ claude:
   max_turns: 50
   system_prompt: ""
   idle_notification: true
-  session_capture: true
 ```
 
 ## Commands

@@ -119,7 +119,6 @@ type Provisioner interface {
 - `MCPProvisioner`: selectively copies project-specific MCP server config from host `~/.claude.json`
 - `GitIdentityProvisioner`: copies host git `user.name` and `user.email` into container
 - `InjectIdleNotificationHook`: installs Claude Code Stop hook that writes terminal bell (`\a`) on task completion
-- `InjectSessionCaptureHook`: installs Claude Code Stop hook that copies session transcripts to `.claude/sessions/`
 
 ### Socket proxy (`proxy/` → `claudebox-socket-proxy:latest`)
 
@@ -169,7 +168,7 @@ image: claudebox-agent:latest
 resources: { cpus: 2, memory: 8g, tmpfs_size: 2g }
 network: { expose_host_ports: [] }
 env: {}
-claude: { model: opus, max_turns: 50, system_prompt: "", idle_notification: true, session_capture: true }
+claude: { model: opus, max_turns: 50, system_prompt: "", idle_notification: true }
 provisioning: { legacy_claude_dir: true, elements: [] }
 docker: { testcontainers: false }
 ```

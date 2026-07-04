@@ -5,7 +5,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strings"
 )
 
 const configTemplate = `image: claudebox-agent:latest
@@ -21,8 +20,6 @@ claude:
   max_turns: 50
   system_prompt: ""
   idle_notification: true
-  session_capture: true
-  continuous_learning: true
 provisioning:
   bind_claude_dir: true
   elements: []
@@ -37,7 +34,7 @@ const dockerfileTemplate = `FROM claudebox-agent:latest
 `
 
 // InitCommand initializes a project for claudebox use.
-// Creates .claudebox/config.yaml, .claudebox/Dockerfile, and .claude/.gitignore.
+// Creates .claudebox/config.yaml and .claudebox/Dockerfile.
 func InitCommand() int {
 	return initCommand(execGitRoot)
 }
@@ -77,52 +74,6 @@ func initCommand(getGitRoot func() (string, error)) int {
 			return 1
 		}
 		fmt.Printf("created: %s\n", dockerfilePath)
-	}
-
-	// 3. Create/update .claude/.gitignore with sessions/ and learning/ entries
-	claudeDir := filepath.Join(root, ".claude")
-	if err := os.MkdirAll(claudeDir, 0755); err != nil {
-		fmt.Fprintf(os.Stderr, "Error: could not create %s: %v\n", claudeDir, err)
-		return 1
-	}
-	gitignorePath := filepath.Join(claudeDir, ".gitignore")
-	requiredEntries := []string{"sessions/", "learning/"}
-
-	if _, err := os.Stat(gitignorePath); err == nil {
-		data, readErr := os.ReadFile(gitignorePath)
-		if readErr == nil {
-			content := string(data)
-			existingLines := make(map[string]bool)
-			for _, line := range strings.Split(content, "\n") {
-				existingLines[strings.TrimSpace(line)] = true
-			}
-			var added []string
-			for _, entry := range requiredEntries {
-				if !existingLines[entry] {
-					if len(content) > 0 && content[len(content)-1] != '\n' {
-						content += "\n"
-					}
-					content += entry + "\n"
-					added = append(added, entry)
-				}
-			}
-			if len(added) > 0 {
-				if err := os.WriteFile(gitignorePath, []byte(content), 0644); err != nil {
-					fmt.Fprintf(os.Stderr, "Error: could not update %s: %v\n", gitignorePath, err)
-					return 1
-				}
-				fmt.Printf("updated: %s (added %s)\n", gitignorePath, strings.Join(added, ", "))
-			} else {
-				fmt.Printf("skip: %s already up to date\n", gitignorePath)
-			}
-		}
-	} else {
-		content := strings.Join(requiredEntries, "\n") + "\n"
-		if err := os.WriteFile(gitignorePath, []byte(content), 0644); err != nil {
-			fmt.Fprintf(os.Stderr, "Error: could not write %s: %v\n", gitignorePath, err)
-			return 1
-		}
-		fmt.Printf("created: %s\n", gitignorePath)
 	}
 
 	return 0

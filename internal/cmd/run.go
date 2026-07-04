@@ -32,7 +32,7 @@ func RunCommand(cmd docker.Commander, cfg config.Config, getenv ...func(string) 
 
 	worktree := naming.DetectWorktree()
 	gitDir := naming.GitCommonDir()
-	gitRoot := gitRootFromDir(gitDir)
+	worktreeRoot := naming.WorktreeRoot()
 	name := naming.ContainerName(projectPath, worktree)
 	prefix := naming.ComposePrefix(projectPath, worktree)
 
@@ -101,7 +101,7 @@ func RunCommand(cmd docker.Commander, cfg config.Config, getenv ...func(string) 
 			ImageName:      cfg.Image,
 			ProjectPath:    projectPath,
 			GitDir:         gitDir,
-			GitRoot:        gitRoot,
+			WorktreeRoot:   worktreeRoot,
 			Worktree:       worktree,
 			ComposePrefix:  prefix,
 			NetworkName:    networkName,
@@ -125,32 +125,12 @@ func RunCommand(cmd docker.Commander, cfg config.Config, getenv ...func(string) 
 			return 1
 		}
 		// In bind-mount mode, host settings.json is authoritative — skip hook
-		// injection but still set up learning directories. In legacy/element
-		// modes, inject all hooks into the container's settings.json.
-		if cfg.Provisioning.IsBindMount() {
-			if gitRoot != "" && cfg.Claude.ContinuousLearningEnabled() {
-				if err := docker.SetupContinuousLearningDirs(cmd, name, projectPath); err != nil {
-					fmt.Fprintf(os.Stderr, "warning: continuous learning dirs: %v\n", err)
-				}
-			}
-		} else {
+		// injection. In legacy/element modes, inject hooks into the
+		// container's settings.json.
+		if !cfg.Provisioning.IsBindMount() {
 			if cfg.Claude.IdleNotification == nil || *cfg.Claude.IdleNotification {
 				if err := docker.InjectIdleNotificationHook(cmd, name); err != nil {
 					fmt.Fprintf(os.Stderr, "warning: idle notification hook: %v\n", err)
-				}
-			}
-			if gitRoot != "" && cfg.Claude.SessionCaptureEnabled() {
-				sessionsDir := filepath.Join(gitRoot, ".claude", "sessions")
-				if err := os.MkdirAll(sessionsDir, 0755); err != nil {
-					fmt.Fprintf(os.Stderr, "warning: create sessions dir: %v\n", err)
-				}
-				if err := docker.InjectSessionCaptureHook(cmd, name); err != nil {
-					fmt.Fprintf(os.Stderr, "warning: session capture hook: %v\n", err)
-				}
-			}
-			if gitRoot != "" && cfg.Claude.ContinuousLearningEnabled() {
-				if err := docker.InjectContinuousLearningHooks(cmd, name, projectPath); err != nil {
-					fmt.Fprintf(os.Stderr, "warning: continuous learning hooks: %v\n", err)
 				}
 			}
 		}
@@ -169,15 +149,6 @@ func RunCommand(cmd docker.Commander, cfg config.Config, getenv ...func(string) 
 	}
 
 	return dockerExecInteractive(cmd, name, getenv, claudeArgs...)
-}
-
-// gitRootFromDir derives the git repository root from the .git common dir path.
-// Returns "" if gitDir is empty.
-func gitRootFromDir(gitDir string) string {
-	if gitDir == "" {
-		return ""
-	}
-	return filepath.Dir(gitDir)
 }
 
 // buildContextBundle assembles the provisioners for a new container based on config.
