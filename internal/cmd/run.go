@@ -59,7 +59,7 @@ func RunCommand(cmd docker.Commander, cfg config.Config, getenv ...func(string) 
 
 	// EnsureSocketProxy may need to create the proxy container on the network,
 	// so it runs after EnsureNetwork completes.
-	if err := docker.EnsureSocketProxy(cmd, networkName); err != nil {
+	if err := docker.EnsureSocketProxy(cmd, networkName, cfg.Security.NestedBoxCreationAllowed()); err != nil {
 		fmt.Fprintf(os.Stderr, "failed to start socket proxy: %v\n", err)
 		return 1
 	}

@@ -37,7 +37,7 @@ func handleHTTPRequest(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// check bind mount restrictions (per-container project-path enforcement)
-	if err := checkBindMounts(r); err != nil {
+	if err := checkBindMounts(allowNestedBox, r); err != nil {
 		communicateBlockedRequest(w, r, "bind mount restriction: "+err.Error(), http.StatusForbidden)
 		return
 	}

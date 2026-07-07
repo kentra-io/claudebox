@@ -85,7 +85,19 @@ claude:
   max_turns: 50
   system_prompt: ""
   idle_notification: true
+
+security:
+  allow_nested_box_creation: false   # opt-in, see "Nested box creation" below
 ```
+
+### Nested box creation
+
+By default, the socket proxy refuses any request from inside an agent container that (a) sets `claudebox.*` labels or (b) bind-mounts a host path outside that container's own project directory — an agent cannot use the proxied Docker socket to run `cb run` itself and create a sibling box. Set `security.allow_nested_box_creation: true` to opt a project into a **non-escalating** relaxation:
+
+- `claudebox.*` labels are allowed, **except** `claudebox.project-path`: if a sibling sets one, it must equal the requester's own project path — a box can never forge a *different* project's identity to escape its own boundary by proxy.
+- A bind mount source outside the requester's project is allowed **only if** it's a subpath of one of the requester's *own* existing mounts (e.g. `~/.claude`, `~/.agents`, its project dir). A sibling can therefore only ever be handed a host path the requester already had — no new host path is ever exposed.
+
+This is a proxy-wide flag (the socket proxy is a single shared container), applied only when the proxy is next (re)created — after enabling it, recreate the proxy container (`docker rm -f claudebox-socket-proxy`, then run `cb run` again from an opted-in project) for it to take effect. Leave it `false` (the default) unless a project specifically needs an agent to spawn its own sibling boxes.
 
 ## Commands
 
@@ -125,7 +137,7 @@ Host
 
 - **Commander interface** — all Docker/OS commands go through an abstract `Commander` interface, making the entire CLI unit-testable with a `MockCommander`.
 - **Deterministic container names** — `claudebox-<sha256(projectPath:worktree)[:12]>` ensures one container per project per worktree.
-- **Socket proxy isolation** — the agent container never sees the real Docker socket. The proxy filters API calls, strips port bindings, restricts bind mounts, and scopes visibility to the current worktree.
+- **Socket proxy isolation** — the agent container never sees the real Docker socket. The proxy filters API calls, strips port bindings, restricts bind mounts, and scopes visibility to the current worktree. An opt-in, non-escalating relaxation (`security.allow_nested_box_creation`) lets an agent create sibling boxes without ever gaining access to a host path it didn't already have.
 - **Zero runtime deps** — single static binary. Only needs Docker on the host.
 
 ### Directory layout
