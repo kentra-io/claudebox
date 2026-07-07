@@ -18,10 +18,10 @@ func TestInitCommand(t *testing.T) {
 		notAGitRepo bool
 	}{
 		{
-			name:       "fresh project creates config and gitignore",
+			name:       "fresh project creates config and dockerfile",
 			wantExit:   0,
-			wantFiles:  []string{".claudebox/config.yaml", ".claudebox/Dockerfile", ".claude/.gitignore"},
-			wantOutput: []string{"created: ", "config.yaml", "Dockerfile", ".gitignore"},
+			wantFiles:  []string{".claudebox/config.yaml", ".claudebox/Dockerfile"},
+			wantOutput: []string{"created: ", "config.yaml", "Dockerfile"},
 		},
 		{
 			name: "already initialized skips config",
@@ -36,30 +36,9 @@ func TestInitCommand(t *testing.T) {
 				if err := os.WriteFile(filepath.Join(dir, ".claudebox", "Dockerfile"), []byte("FROM test\n"), 0644); err != nil {
 					t.Fatal(err)
 				}
-				// Pre-create .gitignore with learning/
-				if err := os.MkdirAll(filepath.Join(dir, ".claude"), 0755); err != nil {
-					t.Fatal(err)
-				}
-				if err := os.WriteFile(filepath.Join(dir, ".claude", ".gitignore"), []byte("learning/\n"), 0644); err != nil {
-					t.Fatal(err)
-				}
 			},
 			wantExit:   0,
 			wantOutput: []string{"skip: "},
-		},
-		{
-			name: "existing gitignore appends learning entry",
-			setup: func(t *testing.T, dir string) {
-				claudeDir := filepath.Join(dir, ".claude")
-				if err := os.MkdirAll(claudeDir, 0755); err != nil {
-					t.Fatal(err)
-				}
-				if err := os.WriteFile(filepath.Join(claudeDir, ".gitignore"), []byte("*.log\n"), 0644); err != nil {
-					t.Fatal(err)
-				}
-			},
-			wantExit:   0,
-			wantOutput: []string{"updated: ", "learning/"},
 		},
 		{
 			name:        "not a git repo prints error",
@@ -114,7 +93,7 @@ func TestInitCommand(t *testing.T) {
 			}
 
 			// Verify config and Dockerfile content when freshly created
-			if tt.name == "fresh project creates config and gitignore" {
+			if tt.name == "fresh project creates config and dockerfile" {
 				data, err := os.ReadFile(filepath.Join(dir, ".claudebox", "config.yaml"))
 				if err != nil {
 					t.Fatal(err)
@@ -129,15 +108,6 @@ func TestInitCommand(t *testing.T) {
 				}
 				if string(dfData) != dockerfileTemplate {
 					t.Errorf("Dockerfile content = %q, want %q", string(dfData), dockerfileTemplate)
-				}
-
-				// Verify .gitignore content
-				giData, err := os.ReadFile(filepath.Join(dir, ".claude", ".gitignore"))
-				if err != nil {
-					t.Fatal(err)
-				}
-				if string(giData) != "learning/\n" {
-					t.Errorf(".gitignore content = %q, want %q", string(giData), "learning/\n")
 				}
 			}
 		})

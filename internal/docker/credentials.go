@@ -154,63 +154,6 @@ jq '.hooks.Stop = (.hooks.Stop // []) + [{"matcher":"","hooks":[{"type":"command
 	return nil
 }
 
-// InjectContinuousLearningHooks installs PreToolUse and PostToolUse hooks
-// inside the container that capture tool-use observations for the continuous
-// learning system. It also creates the learning directory structure and a
-// config.json with the observer enabled.
-func InjectContinuousLearningHooks(cmd Commander, containerName, projectPath string) error {
-	// The observe.sh script path inside the container (project is bind-mounted at its original path).
-	observeScript := projectPath + "/.claude/skills/continuous-learning/hooks/observe.sh"
-
-	// 1. Wire PreToolUse + PostToolUse hooks into settings.json using jq.
-	//    The hook command is passed via --arg to avoid shell injection.
-	hookScript := fmt.Sprintf(`s=/home/agent/.claude/settings.json
-mkdir -p /home/agent/.claude
-[ -f "$s" ] || echo '{}' > "$s"
-jq --arg pre 'bash %s pre' --arg post 'bash %s post' '
-  .hooks.PreToolUse = (.hooks.PreToolUse // []) + [{"matcher":"","hooks":[{"type":"command","command":$pre}]}] |
-  .hooks.PostToolUse = (.hooks.PostToolUse // []) + [{"matcher":"","hooks":[{"type":"command","command":$post}]}]
-' "$s" > /tmp/.cb_cl && mv /tmp/.cb_cl "$s"`, observeScript, observeScript)
-
-	if err := runDocker(cmd, "exec", containerName, "sh", "-c", hookScript); err != nil {
-		return fmt.Errorf("inject continuous learning hooks: %w", err)
-	}
-
-	// 2. Create the learning directory structure and config.
-	return SetupContinuousLearningDirs(cmd, containerName, projectPath)
-}
-
-// SetupContinuousLearningDirs creates the learning directory structure and
-// config.json with the observer enabled. This can be called independently
-// of hook injection (e.g., in bind-mount mode where the host settings.json
-// already has hooks configured).
-func SetupContinuousLearningDirs(cmd Commander, containerName, projectPath string) error {
-	learningDir := projectPath + "/.claude/learning"
-	setupScript := fmt.Sprintf(`mkdir -p %s/instincts/personal %s/instincts/inherited %s/observations.archive %s/evolved/skills %s/evolved/commands %s/evolved/agents
-cat > %s/config.json <<'EOF'
-{
-  "version": "2.2",
-  "observer": {
-    "enabled": true,
-    "run_interval_minutes": 5,
-    "min_observations_to_analyze": 20
-  },
-  "retroactive": {
-    "sessions_dir": ".claude/sessions",
-    "batch_size": 10,
-    "min_user_messages": 3,
-    "max_extract_chars": 30000
-  }
-}
-EOF`, learningDir, learningDir, learningDir, learningDir, learningDir, learningDir, learningDir)
-
-	if err := runDocker(cmd, "exec", containerName, "sh", "-c", setupScript); err != nil {
-		return fmt.Errorf("setup continuous learning dirs: %w", err)
-	}
-
-	return nil
-}
-
 // GitIdentityProvisioner copies the host's git user.name and user.email
 // into the container so commits are attributed correctly.
 type GitIdentityProvisioner struct {

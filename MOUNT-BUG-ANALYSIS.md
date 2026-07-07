@@ -82,9 +82,9 @@ if opts.GitDir != "" && !isSubpath(mountRoot, opts.GitDir) {
 Mounting the whole `gitRoot` today also exposed sibling worktrees as a side effect (comment
 at container.go:45-48). Mounting `--show-toplevel` gives only the current worktree, which
 is the correct, minimal scope: the only feature that ever read sibling-worktree data was
-session capture, which is being removed. Continuous learning is retained — its
-`.claude/learning/` store is project-scoped under the worktree, so the worktree-only mount
-covers it. If a future feature needs a superproject-wide mount, add it as a third,
+session capture, which has been removed (as has the bundled continuous-learning module —
+learning now lives entirely in the host-scoped `continuous-learning-v2` system, outside
+claudebox). If a future feature needs a superproject-wide mount, add it as a third,
 *deliberately-derived* mount — don't rely on the `filepath.Dir` accident.
 
 `CanonicalProjectRoot` (naming.go:76-82) uses the same `filepath.Dir(gitCommon)` trick for

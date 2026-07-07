@@ -25,8 +25,6 @@ install: ## Install to GOPATH/bin
 	go install .
 	@mkdir -p $(HOME)/.claude/skills/claudebox
 	@cp skills/SKILL.md $(HOME)/.claude/skills/claudebox/SKILL.md
-	@mkdir -p $(HOME)/.claude/skills/continuous-learning
-	@cp -R .claude/skills/continuous-learning/ $(HOME)/.claude/skills/continuous-learning/
 
 clean: ## Remove build artifacts
 	rm -f cb

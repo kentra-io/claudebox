@@ -125,23 +125,12 @@ func RunCommand(cmd docker.Commander, cfg config.Config, getenv ...func(string) 
 			return 1
 		}
 		// In bind-mount mode, host settings.json is authoritative — skip hook
-		// injection but still set up learning directories. In legacy/element
-		// modes, inject all hooks into the container's settings.json.
-		if cfg.Provisioning.IsBindMount() {
-			if worktreeRoot != "" && cfg.Claude.ContinuousLearningEnabled() {
-				if err := docker.SetupContinuousLearningDirs(cmd, name, projectPath); err != nil {
-					fmt.Fprintf(os.Stderr, "warning: continuous learning dirs: %v\n", err)
-				}
-			}
-		} else {
+		// injection. In legacy/element modes, inject hooks into the container's
+		// settings.json.
+		if !cfg.Provisioning.IsBindMount() {
 			if cfg.Claude.IdleNotification == nil || *cfg.Claude.IdleNotification {
 				if err := docker.InjectIdleNotificationHook(cmd, name); err != nil {
 					fmt.Fprintf(os.Stderr, "warning: idle notification hook: %v\n", err)
-				}
-			}
-			if worktreeRoot != "" && cfg.Claude.ContinuousLearningEnabled() {
-				if err := docker.InjectContinuousLearningHooks(cmd, name, projectPath); err != nil {
-					fmt.Fprintf(os.Stderr, "warning: continuous learning hooks: %v\n", err)
 				}
 			}
 		}

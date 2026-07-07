@@ -548,46 +548,6 @@ image: custom:latest
 	}
 }
 
-func TestContinuousLearningEnabled(t *testing.T) {
-	tests := []struct {
-		name     string
-		config   ClaudeConfig
-		expected bool
-	}{
-		{"nil (default)", ClaudeConfig{}, true},
-		{"explicit true", ClaudeConfig{ContinuousLearning: boolPtr(true)}, true},
-		{"explicit false", ClaudeConfig{ContinuousLearning: boolPtr(false)}, false},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			if got := tt.config.ContinuousLearningEnabled(); got != tt.expected {
-				t.Fatalf("ContinuousLearningEnabled() = %v, want %v", got, tt.expected)
-			}
-		})
-	}
-}
-
-func TestLoadFromContinuousLearningFalse(t *testing.T) {
-	yaml := `
-claude:
-  continuous_learning: false
-`
-	cfg, err := LoadFrom(strings.NewReader(yaml))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if cfg.Claude.ContinuousLearningEnabled() {
-		t.Fatal("ContinuousLearningEnabled() should be false when explicitly set to false")
-	}
-}
-
-func TestContinuousLearningDefaultTrue(t *testing.T) {
-	cfg := Defaults()
-	if !cfg.Claude.ContinuousLearningEnabled() {
-		t.Fatal("ContinuousLearningEnabled() should be true in defaults")
-	}
-}
-
 func TestIsBindMount(t *testing.T) {
 	tests := []struct {
 		name     string

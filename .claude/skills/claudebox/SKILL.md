@@ -122,50 +122,6 @@ Run `cb build` on the host to rebuild the image, then `cb rm && cb run` to start
 
 **User-space tools** (pip packages, npm packages, cargo crates used as libraries) can be installed normally at runtime — no Dockerfile change needed.
 
-## Continuous Learning
-
-Claudebox includes a continuous learning system that captures tool-use patterns and generates project-specific "instincts" — learned behaviors with confidence scoring.
-
-### How It Works
-
-1. **PreToolUse/PostToolUse hooks** capture every tool call to `.claude/learning/observations.jsonl` (secrets scrubbed)
-2. A **background observer** (Haiku-powered) periodically analyzes observations for recurring patterns
-3. Detected patterns become **instincts** stored in `.claude/learning/instincts/personal/`
-4. Instinct confidence scores (0.3–0.85) increase with repeated observations
-
-### Storage
-
-All data is project-scoped under `<git-root>/.claude/learning/`. This directory is gitignored.
-
-- `observations.jsonl` — raw tool-use events
-- `instincts/personal/` — learned instincts (markdown files with YAML frontmatter)
-- `instincts/inherited/` — imported instincts from other projects
-- `observer.log` — observer daemon log
-
-### CLI Commands
-
-```bash
-# Check status
-python3 .claude/skills/continuous-learning/scripts/instinct-cli.py status
-
-# Learn from historical sessions
-python3 .claude/skills/continuous-learning/scripts/instinct-cli.py retroactive
-
-# Prune stale instincts
-python3 .claude/skills/continuous-learning/scripts/instinct-cli.py prune
-```
-
-### Disabling
-
-Set `continuous_learning: false` in `claudebox.yaml` or `.claudebox/config.yaml`:
-
-```yaml
-claude:
-  continuous_learning: false
-```
-
-Then `cb rm && cb run` to recreate the container without the learning hooks.
-
 ## When to Use This Knowledge
 
 - When you need to install system packages, runtimes, or native dependencies (Java, Python, Ruby, Go, databases, system libraries, etc.) — these MUST go in the `.claudebox/Dockerfile`, not installed at runtime

@@ -67,16 +67,10 @@ type NetworkConfig struct {
 }
 
 type ClaudeConfig struct {
-	Model              string `yaml:"model"`
-	MaxTurns           int    `yaml:"max_turns"`
-	SystemPrompt       string `yaml:"system_prompt"`
-	IdleNotification   *bool  `yaml:"idle_notification"`
-	ContinuousLearning *bool  `yaml:"continuous_learning"`
-}
-
-// ContinuousLearningEnabled returns true when ContinuousLearning is unset or explicitly true.
-func (c ClaudeConfig) ContinuousLearningEnabled() bool {
-	return c.ContinuousLearning == nil || *c.ContinuousLearning
+	Model            string `yaml:"model"`
+	MaxTurns         int    `yaml:"max_turns"`
+	SystemPrompt     string `yaml:"system_prompt"`
+	IdleNotification *bool  `yaml:"idle_notification"`
 }
 
 func boolPtr(b bool) *bool { return &b }
@@ -96,11 +90,10 @@ func Defaults() Config {
 		},
 		Env: map[string]string{},
 		Claude: ClaudeConfig{
-			Model:              "opus",
-			MaxTurns:           50,
-			SystemPrompt:       "",
-			IdleNotification:   boolPtr(true),
-			ContinuousLearning: boolPtr(true),
+			Model:            "opus",
+			MaxTurns:         50,
+			SystemPrompt:     "",
+			IdleNotification: boolPtr(true),
 		},
 		Provisioning: ProvisioningConfig{
 			BindClaudeDir: &bindTrue,
@@ -218,9 +211,6 @@ func LoadFrom(r io.Reader, getenv ...func(string) string) (Config, error) {
 	}
 	if overlay.Claude.IdleNotification != nil {
 		cfg.Claude.IdleNotification = overlay.Claude.IdleNotification
-	}
-	if overlay.Claude.ContinuousLearning != nil {
-		cfg.Claude.ContinuousLearning = overlay.Claude.ContinuousLearning
 	}
 	if overlay.Provisioning.LegacyClaudeDir != nil {
 		cfg.Provisioning.LegacyClaudeDir = overlay.Provisioning.LegacyClaudeDir
