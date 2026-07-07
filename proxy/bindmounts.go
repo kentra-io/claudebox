@@ -31,7 +31,8 @@ func init() {
 	flag.BoolVar(&allowNestedBox, "allownestedbox", defaultVal,
 		"allow an already-running managed container to create sibling containers "+
 			"(claudebox.* labels + bind mounts), non-escalating: it can never claim a "+
-			"different project's identity or reach a host path it doesn't already have")
+			"different project's identity, grant a sibling the port-publish privilege "+
+			"the requester lacks, or reach a host path it doesn't already have")
 }
 
 // bindMountCreateRequest is the subset of a container create/update request
@@ -151,13 +152,13 @@ func checkBindMounts(allowNested bool, r *http.Request) error {
 		return nil
 	}
 
-	projectPath, mounts, err := lookupRequesterInfo(r.RemoteAddr)
+	projectPath, mounts, requesterLabels, err := lookupRequesterInfo(r.RemoteAddr)
 	if err != nil {
 		slog.Warn("bind mount check: cannot determine requester info", "error", err, "client", r.RemoteAddr)
 		return fmt.Errorf("bind mounts not allowed (no project path configured)")
 	}
 
-	return decideNestedBindMounts(projectPath, mounts, req.Labels, bindSources)
+	return decideNestedBindMounts(projectPath, mounts, requesterLabels, req.Labels, bindSources)
 }
 
 // collectBindSources extracts every bind-mount source path from a container
@@ -192,20 +193,40 @@ func collectBindSources(req bindMountCreateRequest) []string {
 // -allownestedbox relaxation — no HTTP, no Docker socket — so it can be
 // exercised directly by proxy/bindmounts_test.go.
 //
-// Rules (both must hold; this is what makes the relaxation NON-ESCALATING):
+// Rules (all must hold; this is what makes the relaxation NON-ESCALATING —
+// the general principle is that a sibling may not gain any host access or
+// privilege the requester itself lacks):
 //
-//  1. claudebox.* labels are allowed through, EXCEPT claudebox.project-path:
-//     if present, it must equal the requester's own project path. A sibling
-//     can declare itself part of the requester's project, but it can never
-//     forge a DIFFERENT project's identity to escape that project's
-//     boundary by proxy.
-//  2. Every bind mount source must be either (a) within the requester's own
+//  1. claudebox.project-path, if present, must equal the requester's own
+//     project path. A sibling can declare itself part of the requester's
+//     project, but it can never forge a DIFFERENT project's identity to
+//     escape that project's boundary by proxy.
+//  2. claudebox.allow-port-publish: if the request sets it truthy, the
+//     requester's OWN container must already carry
+//     claudebox.allow-port-publish=true. This label is a real HOST privilege
+//     — it exempts the container from -droppublishports (see
+//     allowsPortPublish in portbindings.go), letting it bind host ports. A
+//     requester without that privilege must not be able to mint a sibling
+//     that has it.
+//  3. Every bind mount source must be either (a) within the requester's own
 //     project directory (today's rule, unchanged), or (b) a subpath of one
 //     of the requester's OWN existing mount sources. (b) guarantees a
 //     sibling is only ever handed a host path the requester already has —
 //     no NEW host path is ever exposed by this relaxation.
-func decideNestedBindMounts(requesterProjectPath string, requesterMounts []string, labels map[string]string, bindSources []string) error {
+//
+// NOTE on the remaining claudebox.* labels (claudebox.worktree,
+// claudebox.compose-prefix, claudebox.managed): these are deliberately NOT
+// pinned to the requester's values. A legitimate sibling for a different
+// worktree of the SAME project has a different worktree label and thus a
+// different deterministic compose-prefix, so requiring them to match would
+// break legitimate sibling creation. They remain forgeable, but ONLY within
+// the same project (rule 1 pins project-path), so this is a within-project
+// isolation nuance (e.g. worktree-visibility scoping) — not a host escape
+// and not a cross-project break.
+func decideNestedBindMounts(requesterProjectPath string, requesterMounts []string, requesterLabels, labels map[string]string, bindSources []string) error {
 	cleanProject := filepath.Clean(requesterProjectPath)
+
+	requesterHasPortPublish := requesterLabels["claudebox.allow-port-publish"] == "true"
 
 	for key, val := range labels {
 		if !strings.HasPrefix(strings.ToLower(key), "claudebox.") {
@@ -213,6 +234,9 @@ func decideNestedBindMounts(requesterProjectPath string, requesterMounts []strin
 		}
 		if strings.EqualFold(key, "claudebox.project-path") && filepath.Clean(val) != cleanProject {
 			return fmt.Errorf("claudebox.project-path label %q does not match requester's own project path %q — nested box creation cannot forge a different project", val, requesterProjectPath)
+		}
+		if strings.EqualFold(key, "claudebox.allow-port-publish") && isTruthyLabel(val) && !requesterHasPortPublish {
+			return fmt.Errorf("claudebox.allow-port-publish=%q is not allowed — the requester does not hold the port-publish privilege, so it cannot grant it to a sibling", val)
 		}
 	}
 
@@ -232,6 +256,21 @@ func decideNestedBindMounts(requesterProjectPath string, requesterMounts []strin
 	}
 
 	return nil
+}
+
+// isTruthyLabel reports whether a label value should be treated as "on" for
+// privilege purposes. allowsPortPublish (portbindings.go) currently honors
+// only the exact string "true", but we gate on a broader truthy set so the
+// privilege check stays conservative if that comparison ever loosens — a
+// requester that lacks the privilege can never mint a sibling that claims it
+// in any spelling.
+func isTruthyLabel(val string) bool {
+	switch strings.ToLower(strings.TrimSpace(val)) {
+	case "true", "1", "yes", "on":
+		return true
+	default:
+		return false
+	}
 }
 
 // isSubpathOfAnyMount reports whether child is a subpath of (or equal to)
@@ -258,16 +297,17 @@ func isSubpath(child, parent string) bool {
 // lookupProjectPath finds the claudebox.project-path label for the container
 // whose IP matches the requesting client.
 func lookupProjectPath(remoteAddr string) (string, error) {
-	projectPath, _, err := lookupRequesterInfo(remoteAddr)
+	projectPath, _, _, err := lookupRequesterInfo(remoteAddr)
 	return projectPath, err
 }
 
 // lookupRequesterInfo finds the requesting container's claudebox.project-path
-// label AND the source paths of its own bind mounts, matching by client IP
-// the same way lookupProjectPath does. The mount sources are what the
-// -allownestedbox relaxation uses to prove a sibling is only ever handed
-// access the requester already holds — no new host path is ever exposed.
-func lookupRequesterInfo(remoteAddr string) (projectPath string, mountSources []string, err error) {
+// label, the source paths of its own bind mounts, AND its own label set,
+// matching by client IP the same way lookupProjectPath does. The mount
+// sources and labels are what the -allownestedbox relaxation uses to prove a
+// sibling is only ever handed access/privileges the requester already holds —
+// no new host path and no new host-port-publish privilege are ever exposed.
+func lookupRequesterInfo(remoteAddr string) (projectPath string, mountSources []string, labels map[string]string, err error) {
 	clientIP, _, splitErr := net.SplitHostPort(remoteAddr)
 	if splitErr != nil {
 		// remoteAddr might not have a port
@@ -276,7 +316,7 @@ func lookupRequesterInfo(remoteAddr string) (projectPath string, mountSources []
 
 	containers, err := listContainers()
 	if err != nil {
-		return "", nil, fmt.Errorf("failed to list containers: %w", err)
+		return "", nil, nil, fmt.Errorf("failed to list containers: %w", err)
 	}
 
 	for _, c := range containers {
@@ -289,7 +329,7 @@ func lookupRequesterInfo(remoteAddr string) (projectPath string, mountSources []
 			}
 			pp, ok := c.Labels["claudebox.project-path"]
 			if !ok || pp == "" {
-				return "", nil, fmt.Errorf("container %s has no claudebox.project-path label", c.ID[:12])
+				return "", nil, nil, fmt.Errorf("container %s has no claudebox.project-path label", c.ID[:12])
 			}
 			var sources []string
 			for _, m := range c.Mounts {
@@ -297,11 +337,11 @@ func lookupRequesterInfo(remoteAddr string) (projectPath string, mountSources []
 					sources = append(sources, m.Source)
 				}
 			}
-			return pp, sources, nil
+			return pp, sources, c.Labels, nil
 		}
 	}
 
-	return "", nil, fmt.Errorf("no container found with IP %s", clientIP)
+	return "", nil, nil, fmt.Errorf("no container found with IP %s", clientIP)
 }
 
 // listContainers queries the Docker daemon over the Unix socket to get all

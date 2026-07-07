@@ -2,10 +2,11 @@ package main
 
 import "testing"
 
-// These tests exercise decideNestedBindMounts and collectBindSources — the
-// pure, side-effect-free core of the -allownestedbox enforcement. They have
-// no Docker/HTTP dependency, so they're the part of this change that is
-// genuinely testable without a live socket.
+// These tests exercise decideNestedBindMounts, isTruthyLabel,
+// isSubpathOfAnyMount and collectBindSources — the pure, side-effect-free
+// core of the -allownestedbox enforcement. They have no Docker/HTTP
+// dependency, so they're the part of this change that is genuinely testable
+// without a live socket.
 //
 // NOTE: this package (proxy/) has its own go.mod solely to exclude it from
 // the parent claudebox Go module — it's not a standalone buildable/testable
@@ -19,15 +20,17 @@ import "testing"
 // exact same overlay the Dockerfile performs) and running `go test ./...`
 // there — see the PR description for the transcript.
 
+const testProject = "/Users/jony/code/kentra/harness"
+
 func TestDecideNestedBindMounts_LabelsAllowedWhenProjectPathMatches(t *testing.T) {
 	labels := map[string]string{
 		"claudebox.managed":        "true",
-		"claudebox.project-path":   "/Users/jony/code/kentra/harness",
+		"claudebox.project-path":   testProject,
 		"claudebox.compose-prefix": "claudebox-abc123",
 		"claudebox.worktree":       "main",
 	}
 
-	err := decideNestedBindMounts("/Users/jony/code/kentra/harness", nil, labels, nil)
+	err := decideNestedBindMounts(testProject, nil, nil, labels, nil)
 	if err != nil {
 		t.Fatalf("expected labels matching requester's own project to be allowed, got: %v", err)
 	}
@@ -38,7 +41,7 @@ func TestDecideNestedBindMounts_ForgedProjectPathRejected(t *testing.T) {
 		"claudebox.project-path": "/Users/jony/code/some-other-project",
 	}
 
-	err := decideNestedBindMounts("/Users/jony/code/kentra/harness", nil, labels, nil)
+	err := decideNestedBindMounts(testProject, nil, nil, labels, nil)
 	if err == nil {
 		t.Fatal("expected a forged claudebox.project-path (different project) to be rejected")
 	}
@@ -46,19 +49,121 @@ func TestDecideNestedBindMounts_ForgedProjectPathRejected(t *testing.T) {
 
 func TestDecideNestedBindMounts_ProjectPathLabelCaseInsensitive(t *testing.T) {
 	labels := map[string]string{
-		"Claudebox.Project-Path": "/Users/jony/code/kentra/harness",
+		"Claudebox.Project-Path": testProject,
 	}
 
-	err := decideNestedBindMounts("/Users/jony/code/kentra/harness", nil, labels, nil)
+	err := decideNestedBindMounts(testProject, nil, nil, labels, nil)
 	if err != nil {
 		t.Fatalf("expected case-insensitive label match to be allowed, got: %v", err)
 	}
 }
 
-func TestDecideNestedBindMounts_BindWithinOwnProjectAllowed(t *testing.T) {
-	bindSources := []string{"/Users/jony/code/kentra/harness/.worktrees/foo"}
+// --- claudebox.allow-port-publish privilege gate ---
 
-	err := decideNestedBindMounts("/Users/jony/code/kentra/harness", nil, nil, bindSources)
+func TestDecideNestedBindMounts_PortPublishForgedByUnprivilegedRequesterRejected(t *testing.T) {
+	// Requester does NOT hold the port-publish privilege. A sibling that
+	// claims claudebox.allow-port-publish=true would escape -droppublishports
+	// and bind host ports the requester itself cannot — must be REJECTED.
+	requesterLabels := map[string]string{
+		"claudebox.managed":      "true",
+		"claudebox.project-path": testProject,
+	}
+	siblingLabels := map[string]string{
+		"claudebox.project-path":       testProject,
+		"claudebox.allow-port-publish": "true",
+	}
+
+	err := decideNestedBindMounts(testProject, nil, requesterLabels, siblingLabels, nil)
+	if err == nil {
+		t.Fatal("expected port-publish forgery by an unprivileged requester to be rejected")
+	}
+}
+
+func TestDecideNestedBindMounts_PortPublishAllowedWhenRequesterHoldsIt(t *testing.T) {
+	// Requester DOES hold the privilege (e.g. testcontainers-enabled box).
+	// A sibling inheriting it is not an escalation — must be ALLOWED.
+	requesterLabels := map[string]string{
+		"claudebox.project-path":       testProject,
+		"claudebox.allow-port-publish": "true",
+	}
+	siblingLabels := map[string]string{
+		"claudebox.project-path":       testProject,
+		"claudebox.allow-port-publish": "true",
+	}
+
+	err := decideNestedBindMounts(testProject, nil, requesterLabels, siblingLabels, nil)
+	if err != nil {
+		t.Fatalf("expected sibling to inherit port-publish when requester holds it, got: %v", err)
+	}
+}
+
+func TestDecideNestedBindMounts_PortPublishTruthyVariantsRejected(t *testing.T) {
+	// Gate must be conservative: any truthy spelling from an unprivileged
+	// requester is rejected, not just the exact "true".
+	requesterLabels := map[string]string{"claudebox.project-path": testProject}
+	for _, val := range []string{"true", "TRUE", "1", "yes", "on", " true "} {
+		siblingLabels := map[string]string{
+			"claudebox.project-path":       testProject,
+			"claudebox.allow-port-publish": val,
+		}
+		if err := decideNestedBindMounts(testProject, nil, requesterLabels, siblingLabels, nil); err == nil {
+			t.Fatalf("expected truthy port-publish value %q to be rejected for unprivileged requester", val)
+		}
+	}
+}
+
+func TestDecideNestedBindMounts_PortPublishFalsyAllowed(t *testing.T) {
+	// A non-truthy allow-port-publish grants no privilege, so it's harmless
+	// even from an unprivileged requester.
+	requesterLabels := map[string]string{"claudebox.project-path": testProject}
+	siblingLabels := map[string]string{
+		"claudebox.project-path":       testProject,
+		"claudebox.allow-port-publish": "false",
+	}
+
+	err := decideNestedBindMounts(testProject, nil, requesterLabels, siblingLabels, nil)
+	if err != nil {
+		t.Fatalf("expected non-truthy port-publish to be allowed, got: %v", err)
+	}
+}
+
+func TestDecideNestedBindMounts_LegitSiblingDifferentWorktreeAllowed(t *testing.T) {
+	// Happy path (must not regress): a legitimate sibling for a DIFFERENT
+	// worktree of the SAME project has a different worktree label and a
+	// different deterministic compose-prefix. project-path still matches, so
+	// it must be ALLOWED even though worktree/compose-prefix differ from the
+	// requester's.
+	requesterLabels := map[string]string{
+		"claudebox.managed":        "true",
+		"claudebox.project-path":   testProject,
+		"claudebox.compose-prefix": "claudebox-main000000",
+		"claudebox.worktree":       "main",
+	}
+	siblingLabels := map[string]string{
+		"claudebox.managed":        "true",
+		"claudebox.project-path":   testProject,
+		"claudebox.compose-prefix": "claudebox-feat11111111",
+		"claudebox.worktree":       "feature-x",
+	}
+	requesterMounts := []string{testProject, "/Users/jony/.claude", "/Users/jony/.agents"}
+	bindSources := []string{
+		testProject + "/.worktrees/feature-x",
+		"/Users/jony/.claude",
+		"/Users/jony/.agents",
+	}
+
+	err := decideNestedBindMounts(testProject, requesterMounts, requesterLabels, siblingLabels, bindSources)
+	if err != nil {
+		t.Fatalf("expected legit sibling with different worktree/compose-prefix to be allowed, got: %v", err)
+	}
+}
+
+// --- bind mount non-escalation ---
+
+func TestDecideNestedBindMounts_BindWithinOwnProjectAllowed(t *testing.T) {
+	bindSources := []string{testProject + "/.worktrees/foo"}
+
+	err := decideNestedBindMounts(testProject, nil, nil, nil, bindSources)
 	if err != nil {
 		t.Fatalf("expected bind mount within requester's own project to be allowed, got: %v", err)
 	}
@@ -70,17 +175,17 @@ func TestDecideNestedBindMounts_BindWithinRequesterMountAllowed(t *testing.T) {
 	// mounted into the requester's own container. The sibling must be
 	// allowed to receive the exact same mounts — but nothing more.
 	requesterMounts := []string{
-		"/Users/jony/code/kentra/harness",
+		testProject,
 		"/Users/jony/.claude",
 		"/Users/jony/.agents",
 	}
 	bindSources := []string{
-		"/Users/jony/code/kentra/harness/.worktrees/foo",
+		testProject + "/.worktrees/foo",
 		"/Users/jony/.claude",
 		"/Users/jony/.agents",
 	}
 
-	err := decideNestedBindMounts("/Users/jony/code/kentra/harness", requesterMounts, nil, bindSources)
+	err := decideNestedBindMounts(testProject, requesterMounts, nil, nil, bindSources)
 	if err != nil {
 		t.Fatalf("expected bind mounts matching requester's own mounts to be allowed, got: %v", err)
 	}
@@ -90,7 +195,7 @@ func TestDecideNestedBindMounts_BindSubpathOfRequesterMountAllowed(t *testing.T)
 	requesterMounts := []string{"/Users/jony/.claude"}
 	bindSources := []string{"/Users/jony/.claude/skills"}
 
-	err := decideNestedBindMounts("/Users/jony/code/kentra/harness", requesterMounts, nil, bindSources)
+	err := decideNestedBindMounts(testProject, requesterMounts, nil, nil, bindSources)
 	if err != nil {
 		t.Fatalf("expected subpath of requester's own mount to be allowed, got: %v", err)
 	}
@@ -102,12 +207,12 @@ func TestDecideNestedBindMounts_NewHostPathNeverExposed(t *testing.T) {
 	// requester's own existing mounts must be rejected — a sibling can never
 	// be handed a NEW host path the requester didn't already have.
 	requesterMounts := []string{
-		"/Users/jony/code/kentra/harness",
+		testProject,
 		"/Users/jony/.claude",
 	}
 	bindSources := []string{"/etc/shadow"}
 
-	err := decideNestedBindMounts("/Users/jony/code/kentra/harness", requesterMounts, nil, bindSources)
+	err := decideNestedBindMounts(testProject, requesterMounts, nil, nil, bindSources)
 	if err == nil {
 		t.Fatal("expected a host path outside project+mounts to be rejected")
 	}
@@ -119,21 +224,45 @@ func TestDecideNestedBindMounts_PrefixAttackRejected(t *testing.T) {
 	requesterMounts := []string{"/Users/jony/.claude"}
 	bindSources := []string{"/Users/jony/.claude-evil"}
 
-	err := decideNestedBindMounts("/Users/jony/code/kentra/harness", requesterMounts, nil, bindSources)
+	err := decideNestedBindMounts(testProject, requesterMounts, nil, nil, bindSources)
 	if err == nil {
 		t.Fatal("expected prefix-attack path to be rejected")
 	}
 }
 
 func TestDecideNestedBindMounts_NoLabelsNoBindsAllowed(t *testing.T) {
-	err := decideNestedBindMounts("/Users/jony/code/kentra/harness", nil, nil, nil)
+	err := decideNestedBindMounts(testProject, nil, nil, nil, nil)
 	if err != nil {
 		t.Fatalf("expected no-op request to be allowed, got: %v", err)
 	}
 }
 
+func TestIsTruthyLabel(t *testing.T) {
+	tests := []struct {
+		val  string
+		want bool
+	}{
+		{"true", true},
+		{"TRUE", true},
+		{"True", true},
+		{"1", true},
+		{"yes", true},
+		{"on", true},
+		{" true ", true},
+		{"false", false},
+		{"0", false},
+		{"", false},
+		{"nope", false},
+	}
+	for _, tt := range tests {
+		if got := isTruthyLabel(tt.val); got != tt.want {
+			t.Errorf("isTruthyLabel(%q) = %v, want %v", tt.val, got, tt.want)
+		}
+	}
+}
+
 func TestIsSubpathOfAnyMount(t *testing.T) {
-	mounts := []string{"/Users/jony/code/kentra/harness", "/Users/jony/.claude"}
+	mounts := []string{testProject, "/Users/jony/.claude"}
 
 	tests := []struct {
 		name  string
@@ -142,7 +271,7 @@ func TestIsSubpathOfAnyMount(t *testing.T) {
 	}{
 		{"exact match", "/Users/jony/.claude", true},
 		{"subdirectory", "/Users/jony/.claude/skills", true},
-		{"other mount subdirectory", "/Users/jony/code/kentra/harness/.worktrees/foo", true},
+		{"other mount subdirectory", testProject + "/.worktrees/foo", true},
 		{"prefix attack", "/Users/jony/.claude-evil", false},
 		{"unrelated path", "/etc/shadow", false},
 	}
