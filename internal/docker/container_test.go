@@ -72,83 +72,10 @@ func TestCreateContainerArgs(t *testing.T) {
 	}
 }
 
-// TestCreateContainerSkillsPluginsOverlay covers the per-agent provisioning
-// overlay (orchestration.md §8, agent-definition.md §5.1/§11.3): when a
-// SkillsOverlayMount/PluginsOverlayMount is configured, they must be
-// bind-mounted at <HostHome>/.claude/skills and <HostHome>/.claude/plugins —
-// the same host-facing path the container's ~/.claude symlink resolves
-// through — so they REPLACE the host operator's scope there.
-func TestCreateContainerSkillsPluginsOverlay(t *testing.T) {
-	mock := &MockCommander{
-		Results: []MockResult{
-			{ExitCode: 0}, // docker create
-			{ExitCode: 0}, // docker start
-		},
-	}
-
-	opts := ContainerOpts{
-		Name:                "claudebox-abc123",
-		ImageName:           "claudebox-agent:latest",
-		ProjectPath:         "/projects/foo",
-		Worktree:            "main",
-		ComposePrefix:       "claudebox-abc123",
-		NetworkName:         "claudebox-net",
-		HostHome:            "/Users/jony",
-		ClaudeDirMount:      "/Users/jony/.claude",
-		SkillsOverlayMount:  "/overlays/implementer/skills",
-		PluginsOverlayMount: "/overlays/implementer/plugins",
-		Config:              config.Defaults(),
-	}
-
-	if err := CreateContainer(mock, opts); err != nil {
-		t.Fatal(err)
-	}
-
-	args := strings.Join(mock.Calls[0].Args, " ")
-	if !strings.Contains(args, "-v /overlays/implementer/skills:/Users/jony/.claude/skills") {
-		t.Errorf("missing skills overlay mount in: %s", args)
-	}
-	if !strings.Contains(args, "-v /overlays/implementer/plugins:/Users/jony/.claude/plugins") {
-		t.Errorf("missing plugins overlay mount in: %s", args)
-	}
-}
-
-// TestCreateContainerOverlayWithoutHostHome covers the fallback when
-// HostHome is unset (no host ~/.claude bind at all): the overlay lands
-// directly at the container's own /home/agent/.claude/{skills,plugins}.
-func TestCreateContainerOverlayWithoutHostHome(t *testing.T) {
-	mock := &MockCommander{
-		Results: []MockResult{
-			{ExitCode: 0}, // docker create
-			{ExitCode: 0}, // docker start
-		},
-	}
-
-	opts := ContainerOpts{
-		Name:               "claudebox-abc123",
-		ImageName:          "claudebox-agent:latest",
-		ProjectPath:        "/projects/foo",
-		Worktree:           "main",
-		ComposePrefix:      "claudebox-abc123",
-		NetworkName:        "claudebox-net",
-		SkillsOverlayMount: "/overlays/implementer/skills",
-		Config:             config.Defaults(),
-	}
-
-	if err := CreateContainer(mock, opts); err != nil {
-		t.Fatal(err)
-	}
-
-	args := strings.Join(mock.Calls[0].Args, " ")
-	if !strings.Contains(args, "-v /overlays/implementer/skills:/home/agent/.claude/skills") {
-		t.Errorf("missing skills overlay mount in: %s", args)
-	}
-}
-
-// TestCreateContainerNoOverlayUnchanged is the DoD-4 regression: when no
-// overlay/read-only paths are configured, no overlay/`:ro` flags are added at
-// all — a plain box's args are unaffected by this change.
-func TestCreateContainerNoOverlayUnchanged(t *testing.T) {
+// TestCreateContainerNoReadOnlyUnchanged is the DoD-4 regression: when no
+// read-only paths are configured, no `:ro` flag is added at all — a plain
+// box's args are unaffected by this change.
+func TestCreateContainerNoReadOnlyUnchanged(t *testing.T) {
 	mock := &MockCommander{
 		Results: []MockResult{
 			{ExitCode: 0}, // docker create
@@ -172,8 +99,8 @@ func TestCreateContainerNoOverlayUnchanged(t *testing.T) {
 	}
 
 	args := strings.Join(mock.Calls[0].Args, " ")
-	if strings.Contains(args, "/skills") || strings.Contains(args, "/plugins") || strings.Contains(args, ":ro") {
-		t.Errorf("expected no overlay/readonly mounts when not configured, got: %s", args)
+	if strings.Contains(args, ":ro") {
+		t.Errorf("expected no read-only mounts when not configured, got: %s", args)
 	}
 }
 
@@ -370,6 +297,53 @@ func TestCreateContainerNoGitDir(t *testing.T) {
 	}
 	if !strings.Contains(args, "-v /projects/foo:/projects/foo") {
 		t.Errorf("missing project path mount in: %s", args)
+	}
+}
+
+func TestInspectMountsParsing(t *testing.T) {
+	// Real-shape `docker inspect -f {{json .Mounts}}` output for a box that
+	// bind-mounts the project 1:1 plus the host ~/.claude and ~/.agents.
+	mountsJSON := `[
+		{"Type":"bind","Source":"/Users/jony/code/kentra/harness","Destination":"/Users/jony/code/kentra/harness","Mode":"","RW":true},
+		{"Type":"bind","Source":"/Users/jony/.claude","Destination":"/Users/jony/.claude","Mode":"","RW":true},
+		{"Type":"bind","Source":"/Users/jony/.agents","Destination":"/Users/jony/.agents","Mode":"","RW":true}
+	]`
+	mock := &MockCommander{
+		Results: []MockResult{{Stdout: mountsJSON, ExitCode: 0}},
+	}
+
+	mounts, err := InspectMounts(mock, "claudebox-abc123")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(mounts) != 3 {
+		t.Fatalf("expected 3 mounts, got %d", len(mounts))
+	}
+	if mounts[1].Source != "/Users/jony/.claude" || mounts[1].Destination != "/Users/jony/.claude" {
+		t.Fatalf("unexpected .claude mount: %+v", mounts[1])
+	}
+	// Verify the docker inspect invocation shape (proxy allows GET inspect).
+	args := strings.Join(mock.Calls[0].Args, " ")
+	if !strings.Contains(args, "inspect") || !strings.Contains(args, ".Mounts") {
+		t.Fatalf("expected `docker inspect ... .Mounts`, got: %s", args)
+	}
+}
+
+func TestInspectMountsNull(t *testing.T) {
+	mock := &MockCommander{Results: []MockResult{{Stdout: "null\n", ExitCode: 0}}}
+	mounts, err := InspectMounts(mock, "c")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if mounts != nil {
+		t.Fatalf("expected nil mounts for null, got %v", mounts)
+	}
+}
+
+func TestInspectMountsError(t *testing.T) {
+	mock := &MockCommander{Results: []MockResult{{Stderr: "No such object", ExitCode: 1}}}
+	if _, err := InspectMounts(mock, "missing"); err == nil {
+		t.Fatal("expected error on non-zero exit")
 	}
 }
 

@@ -1,6 +1,7 @@
 package docker
 
 import (
+	"encoding/json"
 	"fmt"
 	"path/filepath"
 	"strings"
@@ -22,19 +23,9 @@ type ContainerOpts struct {
 	ClaudeDirMount string // host path to ~/.claude; if non-empty, bind-mounted at <HostHome>/.claude
 	AgentsDirMount string // host path to ~/.agents; if non-empty, bind-mounted at <HostHome>/.agents
 
-	// SkillsOverlayMount / PluginsOverlayMount: host paths to a per-agent
-	// provisioning overlay; if non-empty, bind-mounted over the box's
-	// ~/.claude/skills and ~/.claude/plugins respectively, REPLACING whatever
-	// the host operator has there (orchestration.md §8, agent-definition.md
-	// §5.1/§11.3). Empty-by-default: no overlay mount is added, so a plain
-	// box's ~/.claude is unchanged.
-	SkillsOverlayMount  string
-	PluginsOverlayMount string
-
 	// ReadOnlyPaths: absolute host paths (already resolved against
 	// ProjectPath by the caller) bind-mounted read-only over the RW worktree
-	// mount — the anti-tamper `:ro` rider (orchestration.md §5.3/§8). Rides
-	// the same overlay seam as the skills/plugins overlay above. Nil/empty:
+	// mount — the anti-tamper `:ro` rider (orchestration.md §5.3/§8). Nil/empty:
 	// no read-only mounts are added.
 	ReadOnlyPaths []string
 
@@ -83,27 +74,6 @@ func CreateContainer(cmd Commander, opts ContainerOpts) error {
 	}
 	if opts.AgentsDirMount != "" && opts.HostHome != "" {
 		args = append(args, "-v", fmt.Sprintf("%s:%s/.agents", opts.AgentsDirMount, opts.HostHome))
-	}
-
-	// Per-agent skill/plugin provisioning overlay (orchestration.md §8,
-	// agent-definition.md §5.1/§11.3): mounted at the SAME host-facing path
-	// ~/.claude resolves through (<HostHome>/.claude when HostHome is set —
-	// the same path ClaudeDirMount above lands at and /home/agent/.claude is
-	// later symlinked to — otherwise the container's own /home/agent/.claude
-	// directly). This shadows exactly the skills/plugins subdirectories,
-	// replacing the host operator's scope there, while leaving auth,
-	// CLAUDE.md, MCP config, and the project's own worktree
-	// (<project>/.claude/skills) untouched. Empty-by-default: when neither
-	// field is set, no overlay mount is added and the box is unchanged.
-	claudeHome := "/home/agent/.claude"
-	if opts.HostHome != "" {
-		claudeHome = filepath.Join(opts.HostHome, ".claude")
-	}
-	if opts.SkillsOverlayMount != "" {
-		args = append(args, "-v", fmt.Sprintf("%s:%s/skills", opts.SkillsOverlayMount, claudeHome))
-	}
-	if opts.PluginsOverlayMount != "" {
-		args = append(args, "-v", fmt.Sprintf("%s:%s/plugins", opts.PluginsOverlayMount, claudeHome))
 	}
 
 	// Read-only rider (orchestration.md §5.3/§8): nest a `:ro` bind mount over
@@ -157,6 +127,41 @@ func isSubpath(parent, child string) bool {
 		return false
 	}
 	return true
+}
+
+// BindMount is one entry of a container's `docker inspect` Mounts array —
+// used to recover the real HOST source paths of a running box's own mounts.
+type BindMount struct {
+	Type        string `json:"Type"`
+	Source      string `json:"Source"`
+	Destination string `json:"Destination"`
+}
+
+// InspectMounts returns a container's mounts via `docker inspect`.
+//
+// Purpose: in-box credential sourcing (see cmd.RunCommand's claude_dir_source
+// path). When cb runs INSIDE a claudebox box, it self-inspects to find the
+// real host Source of its own ~/.claude mount, so it can read that dir's
+// .credentials.json and inject it into a freshly-created sibling box. Goes
+// through the Commander (the proxy allows GET /containers/<id>/json), the same
+// self-inspection pattern the proxy's own lookupRequesterInfo uses.
+func InspectMounts(cmd Commander, name string) ([]BindMount, error) {
+	stdout, stderr, exitCode, err := cmd.Run("docker", "inspect", "-f", "{{json .Mounts}}", name)
+	if err != nil {
+		return nil, fmt.Errorf("docker inspect %s: %w", name, err)
+	}
+	if exitCode != 0 {
+		return nil, fmt.Errorf("docker inspect %s exited %d: %s", name, exitCode, stderr)
+	}
+	trimmed := strings.TrimSpace(stdout)
+	if trimmed == "" || trimmed == "null" {
+		return nil, nil
+	}
+	var mounts []BindMount
+	if err := json.Unmarshal([]byte(trimmed), &mounts); err != nil {
+		return nil, fmt.Errorf("parse mounts for %s: %w", name, err)
+	}
+	return mounts, nil
 }
 
 // DestroyContainer force-removes a container.

@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"kentra.io/claudebox/internal/config"
 	"kentra.io/claudebox/internal/docker"
@@ -22,6 +23,11 @@ func RunCommand(cmd docker.Commander, cfg config.Config, getenv ...func(string) 
 				cfg.Image = naming.ProjectImageName(naming.CanonicalProjectRoot(projectRoot))
 			}
 		}
+	}
+
+	envLookup := os.Getenv
+	if len(getenv) > 0 && getenv[0] != nil {
+		envLookup = getenv[0]
 	}
 
 	projectPath, err := os.Getwd()
@@ -81,8 +87,12 @@ func RunCommand(cmd docker.Commander, cfg config.Config, getenv ...func(string) 
 		}
 
 		// Resolve ~/.claude and ~/.agents for bind mount when configured.
+		// In the per-agent claude_dir_source mode, NOTHING from the host is
+		// bound or copied (the box's ~/.claude is copied from the materialized
+		// source, and only .credentials.json is injected — see
+		// buildContextBundle), so these stay empty and no host mount is added.
 		var hostHome, claudeDirMount, agentsDirMount string
-		if cfg.Provisioning.IsBindMount() {
+		if !cfg.Provisioning.HasClaudeDirSource() && cfg.Provisioning.IsBindMount() {
 			if home, err := os.UserHomeDir(); err == nil {
 				hostHome = home
 				claudeDir := filepath.Join(home, ".claude")
@@ -110,21 +120,19 @@ func RunCommand(cmd docker.Commander, cfg config.Config, getenv ...func(string) 
 		}
 
 		err := docker.CreateContainer(cmd, docker.ContainerOpts{
-			Name:                name,
-			ImageName:           cfg.Image,
-			ProjectPath:         projectPath,
-			GitDir:              gitDir,
-			WorktreeRoot:        worktreeRoot,
-			Worktree:            worktree,
-			ComposePrefix:       prefix,
-			NetworkName:         networkName,
-			HostHome:            hostHome,
-			ClaudeDirMount:      claudeDirMount,
-			AgentsDirMount:      agentsDirMount,
-			SkillsOverlayMount:  cfg.Provisioning.SkillsOverlay,
-			PluginsOverlayMount: cfg.Provisioning.PluginsOverlay,
-			ReadOnlyPaths:       readOnlyPaths,
-			Config:              cfg,
+			Name:           name,
+			ImageName:      cfg.Image,
+			ProjectPath:    projectPath,
+			GitDir:         gitDir,
+			WorktreeRoot:   worktreeRoot,
+			Worktree:       worktree,
+			ComposePrefix:  prefix,
+			NetworkName:    networkName,
+			HostHome:       hostHome,
+			ClaudeDirMount: claudeDirMount,
+			AgentsDirMount: agentsDirMount,
+			ReadOnlyPaths:  readOnlyPaths,
+			Config:         cfg,
 		})
 		if err != nil {
 			// Container may already exist but be stopped (e.g. after OS restart).
@@ -135,15 +143,23 @@ func RunCommand(cmd docker.Commander, cfg config.Config, getenv ...func(string) 
 			}
 		}
 
-		bundle := buildContextBundle(cmd, cfg, projectPath)
+		// Credentials source for the claude_dir_source mode: the host
+		// .credentials.json file to inject (located via self-inspect in-box,
+		// else the host home). Only resolved when that mode is active.
+		var credSource string
+		if cfg.Provisioning.HasClaudeDirSource() {
+			credSource = resolveCredentialsSource(cmd, envLookup)
+		}
+
+		bundle := buildContextBundle(cmd, cfg, projectPath, credSource)
 		if err := bundle.Provision(name); err != nil {
 			fmt.Fprintf(os.Stderr, "%v\n", err)
 			return 1
 		}
-		// In bind-mount mode, host settings.json is authoritative — skip hook
-		// injection. In legacy/element modes, inject hooks into the container's
-		// settings.json.
-		if !cfg.Provisioning.IsBindMount() {
+		// In bind-mount and claude_dir_source modes, the (bound / materialized)
+		// settings.json is authoritative — skip hook injection. In legacy/element
+		// modes, inject hooks into the container's settings.json.
+		if !cfg.Provisioning.IsBindMount() && !cfg.Provisioning.HasClaudeDirSource() {
 			if cfg.Claude.IdleNotification == nil || *cfg.Claude.IdleNotification {
 				if err := docker.InjectIdleNotificationHook(cmd, name); err != nil {
 					fmt.Fprintf(os.Stderr, "warning: idle notification hook: %v\n", err)
@@ -169,6 +185,11 @@ func RunCommand(cmd docker.Commander, cfg config.Config, getenv ...func(string) 
 
 // buildContextBundle assembles the provisioners for a new container based on config.
 //
+// claude_dir_source mode: the caller-materialized .claude is COPIED into the
+// container (container-local, writable) and ONLY .credentials.json is injected
+// from credSource — no host ~/.claude scope. Takes precedence over the modes
+// below (it fully owns the box's ~/.claude).
+//
 // Bind-mount mode: ~/.claude is bind-mounted, so no copy is needed. Credentials
 // are still provisioned (writes .credentials.json via the mount, persisting on host).
 //
@@ -176,10 +197,16 @@ func RunCommand(cmd docker.Commander, cfg config.Config, getenv ...func(string) 
 // before ProvisionKeychainCredentials overwrites .credentials.json with fresh data.
 //
 // Non-legacy mode: credentials come first since there is no wholesale copy.
-func buildContextBundle(cmd docker.Commander, cfg config.Config, projectPath string) *docker.ContextBundle {
+func buildContextBundle(cmd docker.Commander, cfg config.Config, projectPath, credSource string) *docker.ContextBundle {
 	b := new(docker.ContextBundle)
 
-	if cfg.Provisioning.IsBindMount() {
+	if cfg.Provisioning.HasClaudeDirSource() {
+		// Copy the materialized .claude, then inject credentials from a FILE
+		// (the keychain provisioner can't run in-box on Linux). Credentials
+		// land only inside the container, never in the worktree source dir.
+		b.Add(&docker.ClaudeDirSourceProvisioner{Cmd: cmd, SourceDir: cfg.Provisioning.ClaudeDirSource})
+		b.Add(&docker.FileCredentialsProvisioner{Cmd: cmd, CredPath: credSource})
+	} else if cfg.Provisioning.IsBindMount() {
 		home, _ := os.UserHomeDir()
 		hasAgents := false
 		if home != "" {
@@ -205,4 +232,32 @@ func buildContextBundle(cmd docker.Commander, cfg config.Config, projectPath str
 	b.AddOptional(&docker.GitIdentityProvisioner{Cmd: cmd})
 
 	return b
+}
+
+// resolveCredentialsSource locates the host .credentials.json to inject in the
+// claude_dir_source mode. When cb runs INSIDE a claudebox box (detected via
+// CLAUDEBOX_CONTAINER_NAME), the macOS keychain isn't available (Linux), so it
+// self-inspects the box's OWN mounts to find the real host Source of its
+// ~/.claude bind and reads <source>/.credentials.json from there — the same
+// self-inspection pattern the proxy's lookupRequesterInfo uses, but ONLY to
+// locate credentials, never to bind the dir. On the host it falls back to
+// ~/.claude/.credentials.json. Returns "" if it cannot locate a source (the
+// file provisioner then errors clearly).
+func resolveCredentialsSource(cmd docker.Commander, lookup func(string) string) string {
+	if boxName := lookup("CLAUDEBOX_CONTAINER_NAME"); boxName != "" {
+		mounts, err := docker.InspectMounts(cmd, boxName)
+		if err != nil {
+			return ""
+		}
+		for _, m := range mounts {
+			if strings.EqualFold(m.Type, "bind") && filepath.Base(m.Destination) == ".claude" {
+				return filepath.Join(m.Source, ".credentials.json")
+			}
+		}
+		return ""
+	}
+	if home, err := os.UserHomeDir(); err == nil {
+		return filepath.Join(home, ".claude", ".credentials.json")
+	}
+	return ""
 }

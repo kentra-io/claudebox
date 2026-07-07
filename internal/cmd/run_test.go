@@ -131,17 +131,14 @@ func TestRunCommandNewContainer(t *testing.T) {
 	}
 }
 
-// TestRunCommandWiresOverlayAndReadOnlyPaths proves RunCommand threads
-// cfg.Provisioning.SkillsOverlay/PluginsOverlay/ReadOnlyPaths through to the
-// docker create call — the per-agent overlay + `:ro` rider seam
-// (orchestration.md §8). A relative read-only path is resolved against the
-// project root (cwd); an absolute one is passed through unchanged.
-func TestRunCommandWiresOverlayAndReadOnlyPaths(t *testing.T) {
+// TestRunCommandWiresReadOnlyPaths proves RunCommand threads
+// cfg.Provisioning.ReadOnlyPaths through to the docker create call — the `:ro`
+// rider seam (orchestration.md §5.3/§8). A relative read-only path is resolved
+// against the project root (cwd); an absolute one is passed through unchanged.
+func TestRunCommandWiresReadOnlyPaths(t *testing.T) {
 	mock := newRunCommandMock()
 
 	cfg := config.Defaults()
-	cfg.Provisioning.SkillsOverlay = "/overlays/implementer/skills"
-	cfg.Provisioning.PluginsOverlay = "/overlays/implementer/plugins"
 	cfg.Provisioning.ReadOnlyPaths = []string{"spec.md", "/abs/tasks.md"}
 
 	exitCode := RunCommand(mock, cfg, testGetenv())
@@ -166,12 +163,6 @@ func TestRunCommandWiresOverlayAndReadOnlyPaths(t *testing.T) {
 		t.Fatal("expected docker create call")
 	}
 
-	if !strings.Contains(createArgs, "-v /overlays/implementer/skills:") || !strings.Contains(createArgs, "/skills") {
-		t.Errorf("missing skills overlay mount in: %s", createArgs)
-	}
-	if !strings.Contains(createArgs, "-v /overlays/implementer/plugins:") || !strings.Contains(createArgs, "/plugins") {
-		t.Errorf("missing plugins overlay mount in: %s", createArgs)
-	}
 	wantSpecMount := "-v " + filepath.Join(cwd, "spec.md") + ":" + filepath.Join(cwd, "spec.md") + ":ro"
 	if !strings.Contains(createArgs, wantSpecMount) {
 		t.Errorf("missing resolved relative read-only mount %q in: %s", wantSpecMount, createArgs)
@@ -179,6 +170,160 @@ func TestRunCommandWiresOverlayAndReadOnlyPaths(t *testing.T) {
 	if !strings.Contains(createArgs, "-v /abs/tasks.md:/abs/tasks.md:ro") {
 		t.Errorf("missing absolute read-only mount in: %s", createArgs)
 	}
+}
+
+// TestRunCommandClaudeDirSource proves the per-agent claude_dir_source mode:
+// (a) NO host ~/.claude / ~/.agents is bound into the container (create args
+// carry no .claude bind), (b) the materialized .claude source is COPIED in (sh
+// copy invoked), and (c) credentials are injected from a FILE into the
+// container path only. It uses a host getenv (no CLAUDEBOX_CONTAINER_NAME), so
+// the credential source resolves to $HOME/.claude/.credentials.json.
+func TestRunCommandClaudeDirSource(t *testing.T) {
+	home := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(home, ".claude"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	credJSON := `{"claudeAiOauth":{"accessToken":"tok","expiresAt":"2999-01-01T00:00:00Z"}}`
+	if err := os.WriteFile(filepath.Join(home, ".claude", ".credentials.json"), []byte(credJSON), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", home)
+
+	// The materialized source .claude must exist (CopyClaudeDirFrom stats it).
+	source := filepath.Join(t.TempDir(), ".agent-claude")
+	if err := os.MkdirAll(filepath.Join(source, "skills"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	mock := &docker.MockCommander{
+		Matchers: []docker.MockMatcher{
+			{Name: "docker", ArgPat: "image inspect", Result: docker.MockResult{ExitCode: 0}},
+			{Name: "docker", ArgPat: "network inspect", Result: docker.MockResult{ExitCode: 0}},
+			{Name: "docker", ArgPat: "claudebox-socket-proxy", Result: docker.MockResult{Stdout: "true\n", ExitCode: 0}},
+			{Name: "claude", ArgPat: "auth status", Result: docker.MockResult{Stdout: `{"loggedIn":true}`, ExitCode: 0}},
+			{Name: "git", ArgPat: "config --global", Result: docker.MockResult{ExitCode: 1}},
+			{Name: "docker", ArgPat: "State.Running", Result: docker.MockResult{Stdout: "false\n", ExitCode: 0}},
+			{Name: "sh", Result: docker.MockResult{ExitCode: 0}}, // copy claude_dir_source
+		},
+		Results: []docker.MockResult{
+			{ExitCode: 0}, // docker create
+			{ExitCode: 0}, // docker start
+			{ExitCode: 0}, // docker exec -i inject .credentials.json
+			{ExitCode: 0}, // docker exec -i write .claude.json
+			{ExitCode: 0}, // docker exec -it claude
+		},
+	}
+
+	cfg := config.Defaults()
+	cfg.Provisioning.ClaudeDirSource = source
+
+	exitCode := RunCommand(mock, cfg, testGetenv())
+	if exitCode != 0 {
+		t.Fatalf("expected exit 0, got %d", exitCode)
+	}
+
+	var createArgs string
+	var sawCopy, sawCredInject bool
+	for _, call := range mock.Calls {
+		args := strings.Join(call.Args, " ")
+		if strings.Contains(args, "create --name") {
+			createArgs = args
+		}
+		if call.Name == "sh" && strings.Contains(args, source) {
+			sawCopy = true
+		}
+		if call.Name == "docker" && strings.Contains(args, "/home/agent/.claude/.credentials.json") {
+			sawCredInject = true
+			// The token blob is piped as stdin, targeting the container path only.
+			if !strings.Contains(call.Input, "accessToken") {
+				t.Errorf("credential inject should pipe the token blob, got input: %q", call.Input)
+			}
+		}
+	}
+	if createArgs == "" {
+		t.Fatal("expected docker create call")
+	}
+	// No host ~/.claude / ~/.agents bind in claude_dir_source mode.
+	if strings.Contains(createArgs, ".claude:") || strings.Contains(createArgs, ".agents:") {
+		t.Errorf("claude_dir_source mode must not bind host ~/.claude/~/.agents, got: %s", createArgs)
+	}
+	if !sawCopy {
+		t.Error("expected the materialized claude_dir_source to be copied (sh copy call)")
+	}
+	if !sawCredInject {
+		t.Error("expected .credentials.json injected into the container")
+	}
+}
+
+// TestResolveCredentialsSource covers locating the host .credentials.json that
+// the claude_dir_source mode injects. In-box (CLAUDEBOX_CONTAINER_NAME set) it
+// self-inspects the box's OWN mounts to find the real host Source of its
+// ~/.claude bind and appends .credentials.json — the macOS keychain isn't
+// available on Linux in-box. On the host it falls back to
+// $HOME/.claude/.credentials.json with no docker inspect round-trip.
+func TestResolveCredentialsSource(t *testing.T) {
+	const selfMounts = `[
+		{"Type":"bind","Source":"/Users/jony/code/kentra/harness","Destination":"/Users/jony/code/kentra/harness","RW":true},
+		{"Type":"bind","Source":"/Users/jony/.claude","Destination":"/Users/jony/.claude","RW":true}
+	]`
+	const noClaudeMounts = `[
+		{"Type":"bind","Source":"/Users/jony/code/kentra/harness","Destination":"/Users/jony/code/kentra/harness","RW":true}
+	]`
+	inBoxLookup := func(k string) string {
+		if k == "CLAUDEBOX_CONTAINER_NAME" {
+			return "claudebox-outer"
+		}
+		return ""
+	}
+
+	t.Run("in-box self-inspects to find host .credentials.json", func(t *testing.T) {
+		mock := &docker.MockCommander{
+			Matchers: []docker.MockMatcher{
+				{Name: "docker", ArgPat: ".Mounts", Result: docker.MockResult{Stdout: selfMounts, ExitCode: 0}},
+			},
+		}
+		got := resolveCredentialsSource(mock, inBoxLookup)
+		if got != "/Users/jony/.claude/.credentials.json" {
+			t.Errorf("got %q, want /Users/jony/.claude/.credentials.json", got)
+		}
+	})
+
+	t.Run("in-box without a .claude mount returns empty", func(t *testing.T) {
+		mock := &docker.MockCommander{
+			Matchers: []docker.MockMatcher{
+				{Name: "docker", ArgPat: ".Mounts", Result: docker.MockResult{Stdout: noClaudeMounts, ExitCode: 0}},
+			},
+		}
+		if got := resolveCredentialsSource(mock, inBoxLookup); got != "" {
+			t.Errorf("expected empty when no .claude mount, got %q", got)
+		}
+	})
+
+	t.Run("in-box inspect error returns empty", func(t *testing.T) {
+		mock := &docker.MockCommander{
+			Matchers: []docker.MockMatcher{
+				{Name: "docker", ArgPat: ".Mounts", Result: docker.MockResult{Stderr: "No such object", ExitCode: 1}},
+			},
+		}
+		if got := resolveCredentialsSource(mock, inBoxLookup); got != "" {
+			t.Errorf("expected empty on inspect error, got %q", got)
+		}
+	})
+
+	t.Run("host falls back to $HOME/.claude with no docker inspect", func(t *testing.T) {
+		dir := t.TempDir()
+		t.Setenv("HOME", dir)
+		mock := &docker.MockCommander{} // must NOT be invoked on the host path
+		hostLookup := func(string) string { return "" }
+
+		got := resolveCredentialsSource(mock, hostLookup)
+		if got != filepath.Join(dir, ".claude", ".credentials.json") {
+			t.Errorf("got %q, want %q", got, filepath.Join(dir, ".claude", ".credentials.json"))
+		}
+		if len(mock.Calls) != 0 {
+			t.Fatalf("host path must not call docker inspect, got %d calls: %+v", len(mock.Calls), mock.Calls)
+		}
+	})
 }
 
 func TestRunCommandReusesRunningContainer(t *testing.T) {
@@ -516,7 +661,7 @@ func TestBuildContextBundleLegacy(t *testing.T) {
 	cfg.Provisioning.LegacyClaudeDir = &legacyTrue
 	cfg.Provisioning.BindClaudeDir = &falseVal
 
-	bundle := buildContextBundle(mock, cfg, "/proj")
+	bundle := buildContextBundle(mock, cfg, "/proj", "")
 	if err := bundle.Provision("c"); err != nil {
 		t.Fatal(err)
 	}
@@ -548,7 +693,7 @@ func TestBuildContextBundleBindMount(t *testing.T) {
 
 	cfg := config.Defaults() // default is now bind-mount
 
-	bundle := buildContextBundle(mock, cfg, "/proj")
+	bundle := buildContextBundle(mock, cfg, "/proj", "")
 	if err := bundle.Provision("c"); err != nil {
 		t.Fatal(err)
 	}
@@ -601,7 +746,7 @@ func TestBuildContextBundleNonLegacy(t *testing.T) {
 	cfg.Provisioning.BindClaudeDir = &falseVal
 	cfg.Provisioning.Elements = []string{"mcp_servers"}
 
-	bundle := buildContextBundle(mock, cfg, "/proj")
+	bundle := buildContextBundle(mock, cfg, "/proj", "")
 	if err := bundle.Provision("c"); err != nil {
 		t.Fatal(err)
 	}

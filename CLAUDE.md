@@ -78,9 +78,10 @@ Three independent build targets with separate `go.mod` files:
 2. `EnsureImage` + `EnsureNetwork` run in parallel goroutines; `IsRunning` check runs concurrently
 3. `EnsureSocketProxy` runs after network is ready (proxy joins the network)
 4. `CreateContainer` if not already running → provision via `ContextBundle`:
+   - **`claude_dir_source` mode** (per-agent, precedence): `ClaudeDirSourceProvisioner` (copy the materialized `.claude`) → `FileCredentialsProvisioner` (inject `.credentials.json`); no host `~/.claude` bound/copied. See the `claude_dir_source` subsection below.
    - **Legacy mode** (default): `CopyClaudeDir` (copies `~/.claude` wholesale) → `ProvisionKeychainCredentials`
    - **Non-legacy mode**: `ProvisionKeychainCredentials` → element provisioners (MCP servers, git identity)
-   - Optionally `InjectIdleNotificationHook` (terminal bell on task completion)
+   - Optionally `InjectIdleNotificationHook` (terminal bell on task completion) — skipped in bind-mount and `claude_dir_source` modes
 5. `docker exec -it <name> claude --dangerously-skip-permissions` with optional `--model`, `--max-turns`, `--system-prompt`
 
 ### Commander interface (`internal/docker/client.go`)
@@ -110,12 +111,15 @@ type Provisioner interface {
 }
 ```
 
-`ContextBundle` sequences provisioners: `Add` (required, aborts on error) / `AddOptional` (warns on error, continues). Available provisioners: `ClaudeDirProvisioner`, `CredentialsProvisioner`, `MCPProvisioner`, `GitIdentityProvisioner`.
+`ContextBundle` sequences provisioners: `Add` (required, aborts on error) / `AddOptional` (warns on error, continues). Available provisioners: `ClaudeDirProvisioner`, `ClaudeDirSourceProvisioner` (copies a `claude_dir_source` dir), `CredentialsProvisioner` (macOS keychain), `FileCredentialsProvisioner` (`.credentials.json` file → container), `MCPProvisioner`, `GitIdentityProvisioner`.
 
 ### Credentials & provisioning (`internal/docker/credentials.go`)
 
-- `CopyClaudeDir`: copies `~/.claude` into container via tar, resolves symlinks, rewrites host home paths in `settings.json` to `/home/agent`
+- `CopyClaudeDir`: copies host `~/.claude` into container via tar, resolves symlinks, rewrites host home paths in `settings.json` to `/home/agent`
+- `CopyClaudeDirFrom`: copies a **caller-materialized** `.claude` dir (`claude_dir_source`) into the container as `/home/agent/.claude` — no host read, no settings.json rewrite (the source is authored for the container). Backs `ClaudeDirSourceProvisioner`.
 - `ProvisionKeychainCredentials`: **macOS-only**, uses `security find-generic-password` to extract from Keychain. Validates JSON structure (must have `claudeAiOauth.accessToken`), pipes into container via `docker exec -i`
+- `ProvisionFileCredentials`: reads a host `.credentials.json` **file** (not the keychain) and injects it — the Linux/in-box path for the `claude_dir_source` mode. Shares `validateOAuthCredentials` / `writeCredentialsToContainer` with the keychain path. Backs `FileCredentialsProvisioner`.
+- `InspectMounts`: `docker inspect -f {{json .Mounts}}` → the box's own bind mounts; used in-box to locate the host `.credentials.json` source.
 - `MCPProvisioner`: selectively copies project-specific MCP server config from host `~/.claude.json`
 - `GitIdentityProvisioner`: copies host git `user.name` and `user.email` into container
 - `InjectIdleNotificationHook`: installs Claude Code Stop hook that writes terminal bell (`\a`) on task completion
@@ -162,12 +166,17 @@ The proxy also reads `SP_ALLOWNESTEDBOX` as the flag default — ensure it isn't
 
 The exact regex strings in `EnsureSocketProxy` (`internal/docker/proxy.go`) are load-bearing — changes break allowed Docker API paths.
 
-#### Per-agent provisioning overlay + read-only rider (`provisioning.skills_overlay`/`plugins_overlay`/`readonly_paths`)
+#### Per-agent provisioning (`provisioning.claude_dir_source`) + read-only rider (`provisioning.readonly_paths`)
 
-Two isolation mechanisms for Mode-B (Conductor-driven) agents, both wired in `internal/docker/container.go`'s `CreateContainer` and empty-by-default (a plain box is unaffected when neither is configured):
+Two mechanisms for Mode-B (Conductor-driven) agents, both empty-by-default (a plain box is unaffected when neither is configured):
 
-- **Skill/plugin overlay** (orchestration.md §8, agent-definition.md §5.1/§11.3): `provisioning.skills_overlay` / `provisioning.plugins_overlay` are host paths bind-mounted at `<HostHome>/.claude/skills` and `<HostHome>/.claude/plugins` — the same host-facing path `~/.claude` resolves through (or directly at the container's own `/home/agent/.claude/{skills,plugins}` when `HostHome` isn't set). This **replaces**, not merges with, whatever the host operator has there, so no host-operator skill/plugin scope leaks into the agent's sandbox. The project's own worktree skills (`<project>/.claude/skills`) are a separate mount, untouched by this overlay — they reach the agent "for free."
-- **Read-only rider** (`provisioning.readonly_paths`, orchestration.md §5.3/§8): a list of paths (relative to the project root, or absolute) bind-mounted `:ro` over the RW worktree mount — e.g. a change's `spec.md`/`tasks.md`/declared test paths, so an Implementer agent cannot tamper with what it is graded against. Rides the same seam as the overlay above (~15–30 LOC); relative paths are resolved against `projectPath` in `internal/cmd/run.go` before being passed to `CreateContainer`.
+- **`provisioning.claude_dir_source`** (orchestration.md §8, agent-definition.md §5.1/§11.3): the path to a **caller-materialized `.claude` directory** (`skills/`, `plugins/`, `settings.json`, a role `CLAUDE.md`; **NO credentials**) that becomes the box's *entire* `~/.claude`. cb does not assemble its contents — the orchestration/agent-def layer materializes it (typically under the worktree). When set, on box creation cb:
+  1. **Copies** it into the container as `/home/agent/.claude` (container-local, writable — `claude` needs to write cache/session state), via `CopyClaudeDirFrom` (source-override of the `CopyClaudeDir` tar machinery; symlinks dereferenced). Deliberately a **copy, not a bind**, so the box's writes never flow back into the worktree source.
+  2. Binds/copies **nothing else** from the host — no host `~/.claude`, `~/.agents`, global `CLAUDE.md`, `commands/`, `agents/`, or daemon/session state leaks in. This is stronger than a per-subdir overlay (which it supersedes): the whole `.claude` is purpose-built.
+  3. Injects **only** `.credentials.json` (OAuth) into the running container so `claude -p` authenticates — via `FileCredentialsProvisioner`/`ProvisionFileCredentials` (a `docker exec -i` write, so the token lands **only inside the container**, never in the worktree source). The source `.credentials.json` is located by `resolveCredentialsSource` (`internal/cmd/run.go`): **in-box** (detected via `CLAUDEBOX_CONTAINER_NAME`, where the macOS keychain is unavailable) it self-inspects the outer box's own `~/.claude` bind mount (`docker.InspectMounts`, the same self-inspection pattern the proxy's `lookupRequesterInfo` uses) and reads `<source>/.credentials.json`; **on the host** it falls back to `$HOME/.claude/.credentials.json`.
+
+  This takes precedence over the bind/legacy/element modes and fully owns the box's `~/.claude` (`buildContextBundle` checks `HasClaudeDirSource()` first; hook injection is skipped, like bind mode). See `ClaudeDirSourceProvisioner` + `FileCredentialsProvisioner` in `internal/docker/credentials.go`.
+- **Read-only rider** (`provisioning.readonly_paths`, orchestration.md §5.3/§8): a list of paths (relative to the project root, or absolute) bind-mounted `:ro` over the RW worktree mount in `CreateContainer` — e.g. a change's `spec.md`/`tasks.md`/declared test paths, so an Implementer agent cannot tamper with what it is graded against. Relative paths are resolved against `projectPath` in `internal/cmd/run.go` before being passed to `CreateContainer`.
 
 ### Container image (`container/` → `claudebox-agent:latest`)
 
@@ -196,7 +205,7 @@ resources: { cpus: 2, memory: 8g, tmpfs_size: 2g }
 network: { expose_host_ports: [] }
 env: {}
 claude: { model: opus, max_turns: 50, system_prompt: "", idle_notification: true }
-provisioning: { legacy_claude_dir: true, elements: [], skills_overlay: "", plugins_overlay: "", readonly_paths: [] }
+provisioning: { legacy_claude_dir: true, elements: [], claude_dir_source: "", readonly_paths: [] }
 docker: { testcontainers: false }
 security: { allow_nested_box_creation: false }
 ```

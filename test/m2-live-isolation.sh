@@ -1,16 +1,24 @@
 #!/usr/bin/env bash
 # M2 live isolation DoD script (orchestration-implementation-plan.md M2).
 #
-# Exercises DoD 1-5 from the M2 task brief against REAL nested claudebox
-# boxes:
-#   1. overlay hides host-operator skills/plugins
-#   2. worktree-channel skills still discovered
-#   3. declared read-only paths reject writes
-#   4. plain-box behavior unchanged (implicit: only touched by the smoke
-#      boxes below; the Go regression suite proves this directly, see
-#      TestCreateContainerNoOverlayUnchanged)
+# Model: per-agent provisioning via `provisioning.claude_dir_source` — the box
+# gets a purpose-built minimal `.claude` COPIED in (skills/, plugins/,
+# settings.json, a role CLAUDE.md; NO credentials), and only .credentials.json
+# is injected separately. NO host ~/.claude is bound or copied.
+#
+# Exercises DoD 1-5 from the revised M2 task brief against REAL nested boxes:
+#   1. claude_dir_source box sees ~/.claude/skills + ~/.claude/plugins = ONLY
+#      the materialized content, and host operator scope is ABSENT — the box
+#      does NOT see a host global ~/.claude/CLAUDE.md, commands/, or agents/
+#      (a decoy is planted in each on the host, asserted absent in the box).
+#   2. credentials present → the box can authenticate: ~/.claude/.credentials.json
+#      exists in the box AND is NOT present in the claude_dir_source worktree dir.
+#   3. declared read-only paths reject writes.
+#   4. plain-box behavior unchanged (the Go regression suite proves this
+#      directly — TestCreateContainerNoReadOnlyUnchanged / the bind-mount
+#      provisioning tests).
 #   5. nested-box-creation project-path subpath rule (worktree subpaths
-#      allowed; /tmp + sibling-repo paths still blocked)
+#      allowed; /tmp + sibling-repo paths still blocked).
 #
 # WHERE TO RUN THIS: from INSIDE a claudebox box that already has
 # security.allow_nested_box_creation: true for its own project (i.e.
@@ -39,21 +47,39 @@ set -uo pipefail
 
 PROJECT="${M2_TEST_PROJECT:-$PWD}"
 PROXY="tcp://claudebox-socket-proxy:2375"
+DECOY="M2_HOST_DECOY_$$"   # unique marker planted into host operator scope
 FAILED=0
 CLEANUP_BRANCHES=()
 
-# A decoy skill planted into the shared host ~/.claude/skills (the operator
-# scope that WOULD leak into a bind_claude_dir box without an overlay). DoD 1
-# asserts the overlay SHADOWS it — planting it is what gives the "only the
-# provisioned skill is visible" check teeth even when the operator's real
-# skills dir happens to be empty (the verifier's DoD-1 gap). Removed on exit.
+# Decoys planted into the shared host ~/.claude — the operator scope that must
+# NEVER reach a claude_dir_source box (which copies ONLY the materialized dir).
+# Their absence in the box is the actual security property DoD 1 proves. All
+# removed on exit.
 DECOY_SKILL_DIR="$HOME/.claude/skills/zzz-m2-host-operator-decoy"
+DECOY_CLAUDEMD="$HOME/.claude/CLAUDE.md"
+DECOY_CMD_DIR="$HOME/.claude/commands/zzz-m2-decoy"
+DECOY_AGENT_DIR="$HOME/.claude/agents/zzz-m2-decoy"
+DECOY_CLAUDEMD_PREEXISTED=0
 
 pass() { echo "PASS $1: $2"; }
 fail() { echo "FAIL $1: $2"; FAILED=1; }
 
+plant_host_decoys() {
+  mkdir -p "$DECOY_SKILL_DIR" "$DECOY_CMD_DIR" "$DECOY_AGENT_DIR"
+  echo "# $DECOY host operator decoy skill" > "$DECOY_SKILL_DIR/SKILL.md"
+  echo "$DECOY decoy command" > "$DECOY_CMD_DIR/decoy.md"
+  echo "$DECOY decoy agent" > "$DECOY_AGENT_DIR/decoy.md"
+  # Only plant a decoy CLAUDE.md if the operator doesn't already have one.
+  if [ -e "$DECOY_CLAUDEMD" ]; then
+    DECOY_CLAUDEMD_PREEXISTED=1
+  else
+    echo "$DECOY host operator global CLAUDE.md" > "$DECOY_CLAUDEMD"
+  fi
+}
+
 cleanup() {
-  rm -rf "$DECOY_SKILL_DIR" 2>/dev/null
+  rm -rf "$DECOY_SKILL_DIR" "$DECOY_CMD_DIR" "$DECOY_AGENT_DIR" 2>/dev/null
+  [ "$DECOY_CLAUDEMD_PREEXISTED" = 0 ] && rm -f "$DECOY_CLAUDEMD" 2>/dev/null
   cd "$PROJECT" 2>/dev/null || return
   for b in "${CLEANUP_BRANCHES[@]}"; do
     DOCKER_HOST="$PROXY" cb worktree rm "$b" >/dev/null 2>&1
@@ -118,13 +144,16 @@ done
 echo
 
 # ---------------------------------------------------------------------------
-# DoD 1/2 — per-agent overlay: host operator scope absent; worktree-channel
-# skills still discovered. Uses a scratch worktree with its OWN, untracked
-# .claudebox/config.yaml (found first by cb's upward config walk, so it does
-# NOT touch the project's real committed config) carrying
-# security.allow_nested_box_creation + the overlay paths.
+# DoD 1/2 — claude_dir_source: box sees ONLY the materialized skills/plugins;
+# host operator scope (global CLAUDE.md, commands/, agents/) is ABSENT; and
+# .credentials.json is injected into the box but never into the worktree source.
+# Uses a scratch worktree with its OWN, untracked .claudebox/config.yaml (found
+# first by cb's upward config walk, so it does NOT touch the project's real
+# committed config).
 # ---------------------------------------------------------------------------
-echo "--- DoD 1/2: skills/plugins overlay ---"
+echo "--- DoD 1/2: claude_dir_source isolation + credential injection ---"
+
+plant_host_decoys
 
 BRANCH12="m2-live-smoke-12-$$"
 if cb worktree create "$BRANCH12" >/tmp/m2-wt-create-12.log 2>&1; then
@@ -132,62 +161,81 @@ if cb worktree create "$BRANCH12" >/tmp/m2-wt-create-12.log 2>&1; then
   WTDIR="$PROJECT/.worktrees/$BRANCH12"
   pushd "$WTDIR" >/dev/null || exit 1
 
-  OVERLAY_ROOT="$WTDIR/.m2-overlay"
-  mkdir -p "$OVERLAY_ROOT/skills/canary-provisioned" "$OVERLAY_ROOT/plugins"
-  echo "# provisioned canary skill" > "$OVERLAY_ROOT/skills/canary-provisioned/SKILL.md"
-
-  # Plant a decoy host-operator skill in the shared ~/.claude/skills. With
-  # bind_claude_dir this dir is bind-mounted into the box, so WITHOUT the
-  # overlay the box would see this decoy; the overlay must SHADOW it. Its
-  # absence in the box (asserted below) is the actual security property.
-  mkdir -p "$DECOY_SKILL_DIR"
-  echo "# host operator decoy skill (should be shadowed by the overlay)" > "$DECOY_SKILL_DIR/SKILL.md"
-
-  # A worktree-channel skill (lives in the project tree, not the overlay) —
-  # must survive the overlay untouched.
-  mkdir -p "$WTDIR/.claude/skills/canary-worktree"
-  echo "# worktree-channel canary skill" > "$WTDIR/.claude/skills/canary-worktree/SKILL.md"
+  # Materialize a purpose-built minimal .claude under the worktree (what the
+  # orchestration/agent-def layer would produce). NO credentials in it.
+  SRC="$WTDIR/.agent-claude"
+  mkdir -p "$SRC/skills/canary-provisioned" "$SRC/plugins/canary-plugin"
+  echo "# provisioned canary skill" > "$SRC/skills/canary-provisioned/SKILL.md"
+  echo '{"name":"canary-plugin"}' > "$SRC/plugins/canary-plugin/plugin.json"
+  echo '{"hasCompletedOnboarding":true}' > "$SRC/settings.json"
+  echo "# Implementer role CLAUDE.md (materialized, not the host global)" > "$SRC/CLAUDE.md"
 
   mkdir -p "$WTDIR/.claudebox"
   cat > "$WTDIR/.claudebox/config.yaml" <<EOF
 security:
   allow_nested_box_creation: true
 provisioning:
-  bind_claude_dir: true
-  skills_overlay: $OVERLAY_ROOT/skills
-  plugins_overlay: $OVERLAY_ROOT/plugins
+  claude_dir_source: $SRC
 EOF
 
   cb run </dev/null >/tmp/m2-run-12.log 2>&1 || true
   BOXNAME=$(DOCKER_HOST="$PROXY" docker ps -a --filter "label=claudebox.worktree=$BRANCH12" --format '{{.Names}}' | head -1)
 
   if [ -n "$BOXNAME" ]; then
-    HOST_SKILLS=$(DOCKER_HOST="$PROXY" docker exec "$BOXNAME" ls /home/agent/.claude/skills 2>&1)
-    OTHER_SKILLS=$(echo "$HOST_SKILLS" | grep -v '^canary-provisioned$' || true)
-    # The decoy MUST be absent (overlay shadows host operator scope) and the
-    # provisioned skill MUST be present and sole — both halves prove replacement.
-    if echo "$HOST_SKILLS" | grep -q '^zzz-m2-host-operator-decoy$'; then
-      fail 1 "host-operator decoy skill LEAKED into the box (overlay did not shadow host scope): $HOST_SKILLS"
-    elif echo "$HOST_SKILLS" | grep -q '^canary-provisioned$' && [ -z "$OTHER_SKILLS" ]; then
-      pass 1 "overlay shadows host scope: decoy absent, box's ~/.claude/skills contains ONLY the provisioned skill: $HOST_SKILLS"
+    dexec() { DOCKER_HOST="$PROXY" docker exec "$BOXNAME" "$@" 2>&1; }
+
+    # DoD 1a — skills = ONLY the materialized canary.
+    BOX_SKILLS=$(dexec ls /home/agent/.claude/skills)
+    OTHER_SKILLS=$(echo "$BOX_SKILLS" | grep -v '^canary-provisioned$' || true)
+    if echo "$BOX_SKILLS" | grep -q '^canary-provisioned$' && [ -z "$OTHER_SKILLS" ]; then
+      pass 1a "box ~/.claude/skills contains ONLY the materialized skill: $BOX_SKILLS"
     else
-      fail 1 "expected only 'canary-provisioned' (decoy shadowed) in ~/.claude/skills, got: $HOST_SKILLS"
+      fail 1a "expected only 'canary-provisioned' in ~/.claude/skills, got: $BOX_SKILLS"
     fi
 
-    WT_SKILLS=$(DOCKER_HOST="$PROXY" docker exec "$BOXNAME" ls "$WTDIR/.claude/skills" 2>&1)
-    if echo "$WT_SKILLS" | grep -q '^canary-worktree$'; then
-      pass 2 "worktree-channel skill still discovered at $WTDIR/.claude/skills: $WT_SKILLS"
+    # DoD 1b — plugins = ONLY the materialized canary.
+    BOX_PLUGINS=$(dexec ls /home/agent/.claude/plugins)
+    OTHER_PLUGINS=$(echo "$BOX_PLUGINS" | grep -v '^canary-plugin$' || true)
+    if echo "$BOX_PLUGINS" | grep -q '^canary-plugin$' && [ -z "$OTHER_PLUGINS" ]; then
+      pass 1b "box ~/.claude/plugins contains ONLY the materialized plugin: $BOX_PLUGINS"
     else
-      fail 2 "worktree-channel skill NOT discovered: $WT_SKILLS"
+      fail 1b "expected only 'canary-plugin' in ~/.claude/plugins, got: $BOX_PLUGINS"
+    fi
+
+    # DoD 1c/d/e — host operator scope absent: the DECOY marker must not appear
+    # anywhere in the box's ~/.claude (global CLAUDE.md, commands/, agents/).
+    LEAK=$(dexec grep -rl "$DECOY" /home/agent/.claude 2>/dev/null || true)
+    if [ -z "$LEAK" ]; then
+      pass 1c "host operator scope absent: no decoy marker '$DECOY' anywhere in box ~/.claude (global CLAUDE.md, commands/, agents/ not copied)"
+    else
+      fail 1c "host operator scope LEAKED into the box (decoy '$DECOY' found in): $LEAK"
+    fi
+    # And the box's CLAUDE.md is the materialized role one.
+    if dexec cat /home/agent/.claude/CLAUDE.md | grep -q "Implementer role"; then
+      pass 1d "box ~/.claude/CLAUDE.md is the materialized role file, not the host global"
+    else
+      fail 1d "box ~/.claude/CLAUDE.md is not the materialized role file: $(dexec cat /home/agent/.claude/CLAUDE.md)"
+    fi
+
+    # DoD 2 — credentials injected into the box, absent from the worktree source.
+    if dexec test -f /home/agent/.claude/.credentials.json; then
+      pass 2a "box ~/.claude/.credentials.json present (agent can authenticate)"
+    else
+      fail 2a "box ~/.claude/.credentials.json MISSING — see /tmp/m2-run-12.log"
+    fi
+    if [ ! -e "$SRC/.credentials.json" ]; then
+      pass 2b "credentials NOT written into the worktree claude_dir_source dir ($SRC)"
+    else
+      fail 2b "credentials LEAKED into the worktree source dir: $SRC/.credentials.json exists"
     fi
   else
-    fail 1 "no sibling container found for worktree $BRANCH12 — see /tmp/m2-run-12.log"
-    fail 2 "no sibling container found for worktree $BRANCH12 — see /tmp/m2-run-12.log"
+    fail 1a "no sibling container found for worktree $BRANCH12 — see /tmp/m2-run-12.log"
+    fail 2a "no sibling container found for worktree $BRANCH12 — see /tmp/m2-run-12.log"
   fi
   popd >/dev/null
 else
-  fail 1 "cb worktree create failed — see /tmp/m2-wt-create-12.log"
-  fail 2 "cb worktree create failed — see /tmp/m2-wt-create-12.log"
+  fail 1a "cb worktree create failed — see /tmp/m2-wt-create-12.log"
+  fail 2a "cb worktree create failed — see /tmp/m2-wt-create-12.log"
 fi
 echo
 
@@ -208,7 +256,6 @@ if cb worktree create "$BRANCH3" >/tmp/m2-wt-create-3.log 2>&1; then
 security:
   allow_nested_box_creation: true
 provisioning:
-  bind_claude_dir: true
   readonly_paths: [spec.md]
 EOF
 
@@ -234,3 +281,4 @@ echo
 
 echo "== Summary: $([ "$FAILED" = 1 ] && echo 'SOME CHECKS FAILED' || echo 'ALL CHECKS PASSED (DoD 1,2,3,5 live-proven; DoD 4 is the Go regression suite)') =="
 exit "$FAILED"
+# DoD 4 (plain-box unchanged) is proven by the Go unit suite, not this script.
