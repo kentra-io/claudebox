@@ -25,7 +25,7 @@ _cb() {
     local cur prev words cword
     _init_completion || return
 
-    local top_commands="run shell attach list ls destroy rm build init worktree wt completion"
+    local top_commands="run shell attach exec list ls destroy rm build init worktree wt completion"
     local wt_commands="create ls list merge rm remove prune"
 
     case "$cword" in
@@ -50,6 +50,13 @@ _cb() {
         fi
         ;;
     destroy|rm)
+        if [[ "$cword" -eq 2 ]]; then
+            local containers
+            containers=$(cb list 2>/dev/null | awk 'NR>1 {print $1}')
+            COMPREPLY=($(compgen -W "$containers" -- "$cur"))
+        fi
+        ;;
+    exec)
         if [[ "$cword" -eq 2 ]]; then
             local containers
             containers=$(cb list 2>/dev/null | awk 'NR>1 {print $1}')
@@ -97,6 +104,7 @@ _cb() {
             'run[Create container and start a Claude session]' \
             'shell[Open interactive bash in the container]' \
             'attach[Resume a Claude session]' \
+            'exec[Run a command in a running box non-interactively]' \
             'list[List all claudebox containers]' \
             'ls[List all claudebox containers]' \
             'destroy[Remove a container]' \
@@ -136,6 +144,13 @@ _cb() {
                 _values 'container' $containers
             fi
             ;;
+        exec)
+            if [[ $#words -eq 3 ]]; then
+                local containers
+                containers=(${(f)"$(cb list 2>/dev/null | awk 'NR>1 {print $1}')"})
+                _values 'container' $containers
+            fi
+            ;;
         completion)
             _values 'shell' bash zsh fish
             ;;
@@ -165,11 +180,12 @@ end
 
 # cb fish completion
 
-set -l cb_commands run shell attach list ls destroy rm build init worktree wt completion
+set -l cb_commands run shell attach exec list ls destroy rm build init worktree wt completion
 
 complete -c cb -f -n "not __fish_seen_subcommand_from $cb_commands" -a run     -d 'Create container and start a Claude session'
 complete -c cb -f -n "not __fish_seen_subcommand_from $cb_commands" -a shell   -d 'Open interactive bash in the container'
 complete -c cb -f -n "not __fish_seen_subcommand_from $cb_commands" -a attach  -d 'Resume a Claude session'
+complete -c cb -f -n "not __fish_seen_subcommand_from $cb_commands" -a exec    -d 'Run a command in a running box non-interactively'
 complete -c cb -f -n "not __fish_seen_subcommand_from $cb_commands" -a list    -d 'List all claudebox containers'
 complete -c cb -f -n "not __fish_seen_subcommand_from $cb_commands" -a ls      -d 'List all claudebox containers'
 complete -c cb -f -n "not __fish_seen_subcommand_from $cb_commands" -a destroy -d 'Remove a container'
@@ -196,11 +212,12 @@ function __cb_wt_branches
 end
 complete -c cb -f -n "__fish_seen_subcommand_from worktree wt; and __fish_seen_subcommand_from merge rm remove" -a "(__cb_wt_branches)"
 
-# container name completion for destroy/rm
+# container name completion for destroy/rm/exec
 function __cb_containers
     cb list 2>/dev/null | awk 'NR>1 {print $1}'
 end
 complete -c cb -f -n "__fish_seen_subcommand_from destroy rm; and not __fish_seen_subcommand_from $wt_cmds" -a "(__cb_containers)"
+complete -c cb -f -n "__fish_seen_subcommand_from exec" -a "(__cb_containers)"
 
 # completion shell names
 complete -c cb -f -n "__fish_seen_subcommand_from completion" -a "bash zsh fish"
