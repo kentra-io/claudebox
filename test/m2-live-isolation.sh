@@ -42,10 +42,18 @@ PROXY="tcp://claudebox-socket-proxy:2375"
 FAILED=0
 CLEANUP_BRANCHES=()
 
+# A decoy skill planted into the shared host ~/.claude/skills (the operator
+# scope that WOULD leak into a bind_claude_dir box without an overlay). DoD 1
+# asserts the overlay SHADOWS it — planting it is what gives the "only the
+# provisioned skill is visible" check teeth even when the operator's real
+# skills dir happens to be empty (the verifier's DoD-1 gap). Removed on exit.
+DECOY_SKILL_DIR="$HOME/.claude/skills/zzz-m2-host-operator-decoy"
+
 pass() { echo "PASS $1: $2"; }
 fail() { echo "FAIL $1: $2"; FAILED=1; }
 
 cleanup() {
+  rm -rf "$DECOY_SKILL_DIR" 2>/dev/null
   cd "$PROJECT" 2>/dev/null || return
   for b in "${CLEANUP_BRANCHES[@]}"; do
     DOCKER_HOST="$PROXY" cb worktree rm "$b" >/dev/null 2>&1
@@ -128,6 +136,13 @@ if cb worktree create "$BRANCH12" >/tmp/m2-wt-create-12.log 2>&1; then
   mkdir -p "$OVERLAY_ROOT/skills/canary-provisioned" "$OVERLAY_ROOT/plugins"
   echo "# provisioned canary skill" > "$OVERLAY_ROOT/skills/canary-provisioned/SKILL.md"
 
+  # Plant a decoy host-operator skill in the shared ~/.claude/skills. With
+  # bind_claude_dir this dir is bind-mounted into the box, so WITHOUT the
+  # overlay the box would see this decoy; the overlay must SHADOW it. Its
+  # absence in the box (asserted below) is the actual security property.
+  mkdir -p "$DECOY_SKILL_DIR"
+  echo "# host operator decoy skill (should be shadowed by the overlay)" > "$DECOY_SKILL_DIR/SKILL.md"
+
   # A worktree-channel skill (lives in the project tree, not the overlay) —
   # must survive the overlay untouched.
   mkdir -p "$WTDIR/.claude/skills/canary-worktree"
@@ -149,10 +164,14 @@ EOF
   if [ -n "$BOXNAME" ]; then
     HOST_SKILLS=$(DOCKER_HOST="$PROXY" docker exec "$BOXNAME" ls /home/agent/.claude/skills 2>&1)
     OTHER_SKILLS=$(echo "$HOST_SKILLS" | grep -v '^canary-provisioned$' || true)
-    if echo "$HOST_SKILLS" | grep -q '^canary-provisioned$' && [ -z "$OTHER_SKILLS" ]; then
-      pass 1 "box's ~/.claude/skills contains ONLY the provisioned overlay skill: $HOST_SKILLS"
+    # The decoy MUST be absent (overlay shadows host operator scope) and the
+    # provisioned skill MUST be present and sole — both halves prove replacement.
+    if echo "$HOST_SKILLS" | grep -q '^zzz-m2-host-operator-decoy$'; then
+      fail 1 "host-operator decoy skill LEAKED into the box (overlay did not shadow host scope): $HOST_SKILLS"
+    elif echo "$HOST_SKILLS" | grep -q '^canary-provisioned$' && [ -z "$OTHER_SKILLS" ]; then
+      pass 1 "overlay shadows host scope: decoy absent, box's ~/.claude/skills contains ONLY the provisioned skill: $HOST_SKILLS"
     else
-      fail 1 "expected only 'canary-provisioned' in ~/.claude/skills, got: $HOST_SKILLS"
+      fail 1 "expected only 'canary-provisioned' (decoy shadowed) in ~/.claude/skills, got: $HOST_SKILLS"
     fi
 
     WT_SKILLS=$(DOCKER_HOST="$PROXY" docker exec "$BOXNAME" ls "$WTDIR/.claude/skills" 2>&1)
