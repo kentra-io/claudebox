@@ -19,6 +19,32 @@ type Config struct {
 	Claude       ClaudeConfig       `yaml:"claude"`
 	Provisioning ProvisioningConfig `yaml:"provisioning"`
 	Docker       DockerConfig       `yaml:"docker"`
+	Security     SecurityConfig     `yaml:"security"`
+}
+
+// SecurityConfig controls opt-in relaxations of the socket-proxy's sandbox
+// enforcement. Every field here defaults to the strict (unchanged) behavior;
+// operators must explicitly opt in per project.
+type SecurityConfig struct {
+	// AllowNestedBoxCreation permits an in-box `cb run` to create sibling
+	// boxes: the socket-proxy will (a) allow claudebox.* labels on requests
+	// from an already-running managed container, as long as any
+	// claudebox.project-path label matches the requester's own project path
+	// (it cannot forge a different project's identity), and (b) allow bind
+	// mount sources outside the requester's project IF they are a subpath of
+	// one of the requester's OWN existing mounts. This is non-escalating: a
+	// sibling can only ever be handed host paths the requester already has
+	// access to — no new host path is ever exposed. Default false — when
+	// unset, the proxy's original strict checks (reject all claudebox.*
+	// labels, bind mounts must be within the requester's own project) are
+	// unchanged.
+	AllowNestedBoxCreation *bool `yaml:"allow_nested_box_creation"`
+}
+
+// NestedBoxCreationAllowed returns true when AllowNestedBoxCreation is
+// explicitly set to true.
+func (s SecurityConfig) NestedBoxCreationAllowed() bool {
+	return s.AllowNestedBoxCreation != nil && *s.AllowNestedBoxCreation
 }
 
 // DockerConfig controls Docker-specific behavior for agent containers.
@@ -223,6 +249,9 @@ func LoadFrom(r io.Reader, getenv ...func(string) string) (Config, error) {
 	}
 	if overlay.Docker.Testcontainers != nil {
 		cfg.Docker.Testcontainers = overlay.Docker.Testcontainers
+	}
+	if overlay.Security.AllowNestedBoxCreation != nil {
+		cfg.Security.AllowNestedBoxCreation = overlay.Security.AllowNestedBoxCreation
 	}
 
 	return cfg, nil

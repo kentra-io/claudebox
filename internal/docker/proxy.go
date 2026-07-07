@@ -10,7 +10,15 @@ const proxyContainerName = "claudebox-socket-proxy"
 const proxyImageName = "claudebox-socket-proxy:latest"
 
 // EnsureSocketProxy ensures the socket proxy container is running.
-func EnsureSocketProxy(cmd Commander, networkName string) error {
+//
+// allowNestedBox threads the opted-in project's security.allow_nested_box_creation
+// config through to the proxy's -allownestedbox flag. It only takes effect
+// when the proxy container is (re)created here — if the proxy is already
+// running (the common case, since it's a single shared container), the flag
+// on an existing proxy process is unchanged until it is recreated. See
+// proxy/bindmounts.go for the enforcement semantics; default false leaves
+// today's strict behavior byte-identical.
+func EnsureSocketProxy(cmd Commander, networkName string, allowNestedBox bool) error {
 	// Check if already running
 	if IsRunning(cmd, proxyContainerName) {
 		return nil
@@ -38,8 +46,13 @@ func EnsureSocketProxy(cmd Commander, networkName string) error {
 		"-droppublishports",
 		"-rewritecontainernames",
 		"-worktreevisibility",
-		"-loglevel", "WARN",
 	}
+
+	if allowNestedBox {
+		args = append(args, "-allownestedbox")
+	}
+
+	args = append(args, "-loglevel", "WARN")
 
 	if err := runDocker(cmd, args...); err != nil {
 		return err

@@ -129,9 +129,10 @@ Custom flags beyond the upstream fork:
 - `-rewritecontainernames`: rewrites container names in requests so agents use their `COMPOSE_PROJECT_NAME` prefix (caches per IP, 10s TTL)
 - `-worktreevisibility`: filters `docker ps` responses to show only containers in the same worktree
 - `-droppublishports`: strips port bindings from `docker run` requests (exception: `claudebox.allow-port-publish=true` label)
+- `-allownestedbox`: opt-in, non-escalating relaxation of `checkBindMounts` so an already-running managed container can create sibling boxes — see "Nested box creation" below. Default off; passed by `EnsureSocketProxy` (`internal/docker/proxy.go`) only when the (re)creating project's config has `security.allow_nested_box_creation: true`.
 
 Proxy source files:
-- **bindmounts.go**: validates bind mount sources against requesting container's `claudebox.project-path`
+- **bindmounts.go**: validates bind mount sources against requesting container's `claudebox.project-path`; also implements the `-allownestedbox` relaxation (`decideNestedBindMounts`, `lookupRequesterInfo`)
 - **hostconfig.go**: blocks dangerous HostConfig fields
 - **portbindings.go**: strips port bindings
 - **containernames.go**: prefixes names with requester's compose prefix
@@ -139,6 +140,25 @@ Proxy source files:
 - **handlehttprequest.go**: pipeline orchestration
 
 **Pipeline**: IP allowlist → method/path regex → checkBindMounts → checkUnsafeRestrictions → stripPortBindings → rewriteContainerNames → filterWorktreeVisibility → proxy
+
+#### Nested box creation (`-allownestedbox`, `security.allow_nested_box_creation`)
+
+`checkBindMounts` normally (a) rejects any container create/update that carries `claudebox.*` labels and (b) requires every bind mount source to be within the requesting container's own `claudebox.project-path` — this is what stops an agent from using the proxied Docker socket to run `cb run` itself, since a legitimate `cb run` sets those labels and (with `provisioning.bind_claude_dir: true`) bind-mounts `~/.claude`/`~/.agents`, both outside the project.
+
+Setting `security.allow_nested_box_creation: true` in a project's config threads a `-allownestedbox` flag into the socket-proxy launch (`EnsureSocketProxy`). When the flag is on, `checkBindMounts` runs `decideNestedBindMounts` instead of the strict path. The relaxation is **non-escalating** in a precise sense — a sibling can never gain a different project's identity, the host-port-publish privilege the requester lacks, or a host path the requester doesn't already have:
+- `claudebox.project-path`, if present, must equal the requester's own project path (`lookupRequesterInfo`, keyed by client IP the same way `lookupProjectPath` is). A sibling cannot forge a *different* project's identity.
+- `claudebox.allow-port-publish`: if the request sets it truthy (see `isTruthyLabel`), the requester's own container must already carry `claudebox.allow-port-publish=true`. This label exempts a container from `-droppublishports` (see `allowsPortPublish` in `portbindings.go`) so it can bind **host** ports — a real host privilege that an unprivileged requester must not be able to mint into a sibling.
+- A bind mount source outside the requester's project is allowed **iff** it is a subpath of one of the requester's **own** existing mount sources (fetched from `GET /containers/json`'s per-container `Mounts` array via `lookupRequesterInfo`). A sibling can only ever be handed a host path the requester already had — no new host path is ever exposed.
+- `claudebox.worktree` / `claudebox.compose-prefix` / `claudebox.managed` are deliberately **not** pinned to the requester's values (a legit sibling for a different worktree has a different worktree label → different deterministic compose-prefix). They remain forgeable, but only *within the same project* (project-path is pinned) — a within-project isolation nuance (e.g. worktree-visibility scoping), not a host escape or cross-project break.
+
+When the flag is off (the default), `checkBindMounts` runs the original, unconditional strict branch — unchanged.
+
+This is a **proxy-wide, host-wide singleton** setting: there is one shared socket proxy, so enabling the flag relaxes the check for every box sharing it, and it only takes effect the next time `EnsureSocketProxy` (re)creates the proxy (whichever project's `cb run` triggers that). A later `cb run` from a *non*-opted-in project can recreate the proxy **without** the flag. To activate:
+1. Set the flag in `.claudebox/config.yaml`.
+2. Rebuild the `cb` CLI **and** the proxy image: `make build && make images && make install` — `make images` runs `./cb build`, which retags `claudebox-socket-proxy:latest`. **You must run the freshly built `cb` in the next step**; a stale on-PATH `cb` lacks the Security-config threading and will recreate the proxy *without* `-allownestedbox`.
+3. Force the proxy to recreate: `docker rm -f claudebox-socket-proxy`, then run `cb run` from the opted-in project (using the rebuilt binary — e.g. `./cb run` from the repo, or after `make install`).
+
+The proxy also reads `SP_ALLOWNESTEDBOX` as the flag default — ensure it isn't stray-set truthy in the environment where the proxy container launches.
 
 The exact regex strings in `EnsureSocketProxy` (`internal/docker/proxy.go`) are load-bearing — changes break allowed Docker API paths.
 
@@ -171,9 +191,12 @@ env: {}
 claude: { model: opus, max_turns: 50, system_prompt: "", idle_notification: true }
 provisioning: { legacy_claude_dir: true, elements: [] }
 docker: { testcontainers: false }
+security: { allow_nested_box_creation: false }
 ```
 
 `env` VALUES support host-environment interpolation at load time: `${VAR}` / `$VAR` is expanded from the host environment (`$$` yields a literal `$`; keys are never expanded). A reference to an unset variable is a hard error naming the env key and the missing variable, e.g. `env "GH_TOKEN": references unset variable "KENTRA_BOT_GH_TOKEN"`. A variable set to empty string counts as unset (the `func(string) string` lookup can't distinguish the two).
+
+`security.allow_nested_box_creation` defaults to false (strict — an in-box `cb run` cannot create sibling boxes). See "Nested box creation" above for the exact semantics and activation steps.
 
 ### Container labels
 

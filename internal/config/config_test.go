@@ -611,3 +611,67 @@ func TestLoadFromBindClaudeDirNotSet(t *testing.T) {
 		t.Fatal("IsLegacy() should be false when bind-mount is the default")
 	}
 }
+
+func TestSecurityNestedBoxCreationAllowed(t *testing.T) {
+	tests := []struct {
+		name     string
+		config   SecurityConfig
+		expected bool
+	}{
+		{"nil (default)", SecurityConfig{}, false},
+		{"explicit false", SecurityConfig{AllowNestedBoxCreation: boolPtr(false)}, false},
+		{"explicit true", SecurityConfig{AllowNestedBoxCreation: boolPtr(true)}, true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := tt.config.NestedBoxCreationAllowed(); got != tt.expected {
+				t.Fatalf("NestedBoxCreationAllowed() = %v, want %v", got, tt.expected)
+			}
+		})
+	}
+}
+
+func TestLoadFromAllowNestedBoxCreationTrue(t *testing.T) {
+	yaml := `
+security:
+  allow_nested_box_creation: true
+`
+	cfg, err := LoadFrom(strings.NewReader(yaml))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !cfg.Security.NestedBoxCreationAllowed() {
+		t.Fatal("NestedBoxCreationAllowed() should be true")
+	}
+}
+
+func TestLoadFromAllowNestedBoxCreationFalse(t *testing.T) {
+	yaml := `
+security:
+  allow_nested_box_creation: false
+`
+	cfg, err := LoadFrom(strings.NewReader(yaml))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Security.NestedBoxCreationAllowed() {
+		t.Fatal("NestedBoxCreationAllowed() should be false when explicitly set to false")
+	}
+}
+
+func TestLoadFromSecurityNotSet(t *testing.T) {
+	cfg, err := LoadFrom(strings.NewReader(""))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Security.NestedBoxCreationAllowed() {
+		t.Fatal("NestedBoxCreationAllowed() should be false when security section not set")
+	}
+}
+
+func TestDefaultsSecurityNestedBoxCreationDisallowed(t *testing.T) {
+	cfg := Defaults()
+	if cfg.Security.NestedBoxCreationAllowed() {
+		t.Fatal("Defaults() should not allow nested box creation")
+	}
+}
