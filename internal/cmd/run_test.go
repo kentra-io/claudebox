@@ -131,6 +131,56 @@ func TestRunCommandNewContainer(t *testing.T) {
 	}
 }
 
+// TestRunCommandWiresOverlayAndReadOnlyPaths proves RunCommand threads
+// cfg.Provisioning.SkillsOverlay/PluginsOverlay/ReadOnlyPaths through to the
+// docker create call — the per-agent overlay + `:ro` rider seam
+// (orchestration.md §8). A relative read-only path is resolved against the
+// project root (cwd); an absolute one is passed through unchanged.
+func TestRunCommandWiresOverlayAndReadOnlyPaths(t *testing.T) {
+	mock := newRunCommandMock()
+
+	cfg := config.Defaults()
+	cfg.Provisioning.SkillsOverlay = "/overlays/implementer/skills"
+	cfg.Provisioning.PluginsOverlay = "/overlays/implementer/plugins"
+	cfg.Provisioning.ReadOnlyPaths = []string{"spec.md", "/abs/tasks.md"}
+
+	exitCode := RunCommand(mock, cfg, testGetenv())
+	if exitCode != 0 {
+		t.Fatalf("expected exit 0, got %d", exitCode)
+	}
+
+	cwd, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var createArgs string
+	for _, call := range mock.Calls {
+		args := strings.Join(call.Args, " ")
+		if strings.Contains(args, "create --name") {
+			createArgs = args
+			break
+		}
+	}
+	if createArgs == "" {
+		t.Fatal("expected docker create call")
+	}
+
+	if !strings.Contains(createArgs, "-v /overlays/implementer/skills:") || !strings.Contains(createArgs, "/skills") {
+		t.Errorf("missing skills overlay mount in: %s", createArgs)
+	}
+	if !strings.Contains(createArgs, "-v /overlays/implementer/plugins:") || !strings.Contains(createArgs, "/plugins") {
+		t.Errorf("missing plugins overlay mount in: %s", createArgs)
+	}
+	wantSpecMount := "-v " + filepath.Join(cwd, "spec.md") + ":" + filepath.Join(cwd, "spec.md") + ":ro"
+	if !strings.Contains(createArgs, wantSpecMount) {
+		t.Errorf("missing resolved relative read-only mount %q in: %s", wantSpecMount, createArgs)
+	}
+	if !strings.Contains(createArgs, "-v /abs/tasks.md:/abs/tasks.md:ro") {
+		t.Errorf("missing absolute read-only mount in: %s", createArgs)
+	}
+}
+
 func TestRunCommandReusesRunningContainer(t *testing.T) {
 	mock := &docker.MockCommander{
 		Matchers: []docker.MockMatcher{

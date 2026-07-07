@@ -47,6 +47,41 @@ func TestDecideNestedBindMounts_ForgedProjectPathRejected(t *testing.T) {
 	}
 }
 
+// TestDecideNestedBindMounts_ProjectPathSubpathRule is the table-driven
+// regression test for the Option A subpath relaxation of rule 1: change-boxes
+// run in git worktrees under the project (e.g.
+// "<project>/.worktrees/change-a"), which is a SUBPATH of the requester's own
+// project path, never an exact match. Reproduced live: `cb worktree create` →
+// `cb run` → 403 "project-path label …/.worktrees/… does not match
+// requester's own project path …" before this fix.
+func TestDecideNestedBindMounts_ProjectPathSubpathRule(t *testing.T) {
+	tests := []struct {
+		name      string
+		labelPath string
+		wantErr   bool
+	}{
+		{"exact match allowed", testProject, false},
+		{"worktree subpath allowed", testProject + "/.worktrees/change-a", false},
+		{"nested worktree subpath allowed", testProject + "/.worktrees/change-a/deeply/nested", false},
+		{"outside project (tmp) blocked", "/tmp/nested-smoke", true},
+		{"sibling repo blocked", "/Users/jony/code/other-repo", true},
+		{"prefix-attack sibling blocked", testProject + "-evil", true},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			labels := map[string]string{"claudebox.project-path": tt.labelPath}
+			err := decideNestedBindMounts(testProject, nil, nil, labels, nil)
+			if tt.wantErr && err == nil {
+				t.Fatalf("expected claudebox.project-path %q to be rejected against requester project %q", tt.labelPath, testProject)
+			}
+			if !tt.wantErr && err != nil {
+				t.Fatalf("expected claudebox.project-path %q to be allowed against requester project %q, got: %v", tt.labelPath, testProject, err)
+			}
+		})
+	}
+}
+
 func TestDecideNestedBindMounts_ProjectPathLabelCaseInsensitive(t *testing.T) {
 	labels := map[string]string{
 		"Claudebox.Project-Path": testProject,

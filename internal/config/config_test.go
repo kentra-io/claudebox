@@ -422,6 +422,50 @@ provisioning:
 	}
 }
 
+func TestLoadFromProvisioningOverlayAndReadOnlyPaths(t *testing.T) {
+	yaml := `
+provisioning:
+  skills_overlay: /overlays/implementer/skills
+  plugins_overlay: /overlays/implementer/plugins
+  readonly_paths: [spec.md, tasks.md, tests/contract_test.go]
+`
+	cfg, err := LoadFrom(strings.NewReader(yaml))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Provisioning.SkillsOverlay != "/overlays/implementer/skills" {
+		t.Fatalf("SkillsOverlay = %q", cfg.Provisioning.SkillsOverlay)
+	}
+	if cfg.Provisioning.PluginsOverlay != "/overlays/implementer/plugins" {
+		t.Fatalf("PluginsOverlay = %q", cfg.Provisioning.PluginsOverlay)
+	}
+	wantPaths := []string{"spec.md", "tasks.md", "tests/contract_test.go"}
+	if len(cfg.Provisioning.ReadOnlyPaths) != len(wantPaths) {
+		t.Fatalf("ReadOnlyPaths = %v", cfg.Provisioning.ReadOnlyPaths)
+	}
+	for i, want := range wantPaths {
+		if cfg.Provisioning.ReadOnlyPaths[i] != want {
+			t.Fatalf("ReadOnlyPaths[%d] = %q, want %q", i, cfg.Provisioning.ReadOnlyPaths[i], want)
+		}
+	}
+}
+
+func TestLoadFromProvisioningOverlayNotSetDefaultsEmpty(t *testing.T) {
+	cfg, err := LoadFrom(strings.NewReader(""))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Provisioning.SkillsOverlay != "" {
+		t.Fatalf("SkillsOverlay should default empty, got %q", cfg.Provisioning.SkillsOverlay)
+	}
+	if cfg.Provisioning.PluginsOverlay != "" {
+		t.Fatalf("PluginsOverlay should default empty, got %q", cfg.Provisioning.PluginsOverlay)
+	}
+	if cfg.Provisioning.ReadOnlyPaths != nil {
+		t.Fatalf("ReadOnlyPaths should default nil, got %v", cfg.Provisioning.ReadOnlyPaths)
+	}
+}
+
 func TestLoadFromProvisioningNotSet(t *testing.T) {
 	cfg, err := LoadFrom(strings.NewReader(""))
 	if err != nil {

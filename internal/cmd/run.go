@@ -96,19 +96,35 @@ func RunCommand(cmd docker.Commander, cfg config.Config, getenv ...func(string) 
 			}
 		}
 
+		// Resolve declared read-only paths (spec/tasks/test files) against the
+		// project root; already-absolute paths are used as-is. Anti-tamper
+		// guard (orchestration.md §5.3): the box cannot write to what it is
+		// graded against.
+		var readOnlyPaths []string
+		for _, p := range cfg.Provisioning.ReadOnlyPaths {
+			if filepath.IsAbs(p) {
+				readOnlyPaths = append(readOnlyPaths, filepath.Clean(p))
+			} else {
+				readOnlyPaths = append(readOnlyPaths, filepath.Join(projectPath, p))
+			}
+		}
+
 		err := docker.CreateContainer(cmd, docker.ContainerOpts{
-			Name:           name,
-			ImageName:      cfg.Image,
-			ProjectPath:    projectPath,
-			GitDir:         gitDir,
-			WorktreeRoot:   worktreeRoot,
-			Worktree:       worktree,
-			ComposePrefix:  prefix,
-			NetworkName:    networkName,
-			HostHome:       hostHome,
-			ClaudeDirMount: claudeDirMount,
-			AgentsDirMount: agentsDirMount,
-			Config:         cfg,
+			Name:                name,
+			ImageName:           cfg.Image,
+			ProjectPath:         projectPath,
+			GitDir:              gitDir,
+			WorktreeRoot:        worktreeRoot,
+			Worktree:            worktree,
+			ComposePrefix:       prefix,
+			NetworkName:         networkName,
+			HostHome:            hostHome,
+			ClaudeDirMount:      claudeDirMount,
+			AgentsDirMount:      agentsDirMount,
+			SkillsOverlayMount:  cfg.Provisioning.SkillsOverlay,
+			PluginsOverlayMount: cfg.Provisioning.PluginsOverlay,
+			ReadOnlyPaths:       readOnlyPaths,
+			Config:              cfg,
 		})
 		if err != nil {
 			// Container may already exist but be stopped (e.g. after OS restart).

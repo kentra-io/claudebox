@@ -198,9 +198,16 @@ func collectBindSources(req bindMountCreateRequest) []string {
 // privilege the requester itself lacks):
 //
 //  1. claudebox.project-path, if present, must equal the requester's own
-//     project path. A sibling can declare itself part of the requester's
-//     project, but it can never forge a DIFFERENT project's identity to
-//     escape that project's boundary by proxy.
+//     project path OR be a subpath under it. This covers the real use case:
+//     a change-box runs in a git worktree under the project (e.g.
+//     "<project>/.worktrees/<branch>"), so its project-path is a subpath of
+//     the requester's, never an exact match. A sibling can declare itself
+//     part of the requester's project (at or under its own path), but it can
+//     never forge a DIFFERENT, unrelated project's identity — nor a mere
+//     sibling directory that happens to share a path prefix (isSubpath
+//     enforces a path-separator boundary, so e.g. a project at
+//     "/…/harness-evil" is not treated as under "/…/harness") — to escape
+//     that project's boundary by proxy.
 //  2. claudebox.allow-port-publish: if the request sets it truthy, the
 //     requester's OWN container must already carry
 //     claudebox.allow-port-publish=true. This label is a real HOST privilege
@@ -232,8 +239,11 @@ func decideNestedBindMounts(requesterProjectPath string, requesterMounts []strin
 		if !strings.HasPrefix(strings.ToLower(key), "claudebox.") {
 			continue
 		}
-		if strings.EqualFold(key, "claudebox.project-path") && filepath.Clean(val) != cleanProject {
-			return fmt.Errorf("claudebox.project-path label %q does not match requester's own project path %q — nested box creation cannot forge a different project", val, requesterProjectPath)
+		if strings.EqualFold(key, "claudebox.project-path") {
+			cleanVal := filepath.Clean(val)
+			if !isSubpath(cleanVal, cleanProject) {
+				return fmt.Errorf("claudebox.project-path label %q is not the requester's own project path %q or a subpath under it — nested box creation cannot forge a different project", val, requesterProjectPath)
+			}
 		}
 		if strings.EqualFold(key, "claudebox.allow-port-publish") && isTruthyLabel(val) && !requesterHasPortPublish {
 			return fmt.Errorf("claudebox.allow-port-publish=%q is not allowed — the requester does not hold the port-publish privilege, so it cannot grant it to a sibling", val)

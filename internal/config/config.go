@@ -66,6 +66,26 @@ type ProvisioningConfig struct {
 	// When true, takes precedence over LegacyClaudeDir.
 	BindClaudeDir *bool    `yaml:"bind_claude_dir"`
 	Elements      []string `yaml:"elements"`
+
+	// SkillsOverlay / PluginsOverlay bind-mount a caller-provided host directory
+	// over the box's ~/.claude/skills and ~/.claude/plugins, REPLACING (not
+	// merging with) whatever the host operator has there — the per-agent
+	// provisioning overlay seam (orchestration.md §8, agent-definition.md
+	// §5.1/§11.3). Empty-by-default: unset means the box sees the host
+	// operator's own skills/plugins scope, unchanged from today. Skills that
+	// live in the project's own worktree (<project>/.claude/skills) are a
+	// separate channel and are never affected by this overlay.
+	SkillsOverlay  string `yaml:"skills_overlay"`
+	PluginsOverlay string `yaml:"plugins_overlay"`
+
+	// ReadOnlyPaths lists paths (absolute, or relative to the project root)
+	// that are bind-mounted read-only over the RW worktree mount — e.g. a
+	// change's spec.md/tasks.md/declared test paths, so an agent cannot
+	// tamper with what it is graded against (anti-reward-hacking guard,
+	// orchestration.md §5.3/§8). Rides the same overlay seam as
+	// SkillsOverlay/PluginsOverlay. Empty-by-default: no paths are made
+	// read-only unless declared.
+	ReadOnlyPaths []string `yaml:"readonly_paths"`
 }
 
 // IsBindMount returns true when BindClaudeDir is explicitly set to true.
@@ -246,6 +266,15 @@ func LoadFrom(r io.Reader, getenv ...func(string) string) (Config, error) {
 	}
 	if overlay.Provisioning.Elements != nil {
 		cfg.Provisioning.Elements = overlay.Provisioning.Elements
+	}
+	if overlay.Provisioning.SkillsOverlay != "" {
+		cfg.Provisioning.SkillsOverlay = overlay.Provisioning.SkillsOverlay
+	}
+	if overlay.Provisioning.PluginsOverlay != "" {
+		cfg.Provisioning.PluginsOverlay = overlay.Provisioning.PluginsOverlay
+	}
+	if overlay.Provisioning.ReadOnlyPaths != nil {
+		cfg.Provisioning.ReadOnlyPaths = overlay.Provisioning.ReadOnlyPaths
 	}
 	if overlay.Docker.Testcontainers != nil {
 		cfg.Docker.Testcontainers = overlay.Docker.Testcontainers

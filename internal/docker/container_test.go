@@ -72,6 +72,150 @@ func TestCreateContainerArgs(t *testing.T) {
 	}
 }
 
+// TestCreateContainerSkillsPluginsOverlay covers the per-agent provisioning
+// overlay (orchestration.md §8, agent-definition.md §5.1/§11.3): when a
+// SkillsOverlayMount/PluginsOverlayMount is configured, they must be
+// bind-mounted at <HostHome>/.claude/skills and <HostHome>/.claude/plugins —
+// the same host-facing path the container's ~/.claude symlink resolves
+// through — so they REPLACE the host operator's scope there.
+func TestCreateContainerSkillsPluginsOverlay(t *testing.T) {
+	mock := &MockCommander{
+		Results: []MockResult{
+			{ExitCode: 0}, // docker create
+			{ExitCode: 0}, // docker start
+		},
+	}
+
+	opts := ContainerOpts{
+		Name:                "claudebox-abc123",
+		ImageName:           "claudebox-agent:latest",
+		ProjectPath:         "/projects/foo",
+		Worktree:            "main",
+		ComposePrefix:       "claudebox-abc123",
+		NetworkName:         "claudebox-net",
+		HostHome:            "/Users/jony",
+		ClaudeDirMount:      "/Users/jony/.claude",
+		SkillsOverlayMount:  "/overlays/implementer/skills",
+		PluginsOverlayMount: "/overlays/implementer/plugins",
+		Config:              config.Defaults(),
+	}
+
+	if err := CreateContainer(mock, opts); err != nil {
+		t.Fatal(err)
+	}
+
+	args := strings.Join(mock.Calls[0].Args, " ")
+	if !strings.Contains(args, "-v /overlays/implementer/skills:/Users/jony/.claude/skills") {
+		t.Errorf("missing skills overlay mount in: %s", args)
+	}
+	if !strings.Contains(args, "-v /overlays/implementer/plugins:/Users/jony/.claude/plugins") {
+		t.Errorf("missing plugins overlay mount in: %s", args)
+	}
+}
+
+// TestCreateContainerOverlayWithoutHostHome covers the fallback when
+// HostHome is unset (no host ~/.claude bind at all): the overlay lands
+// directly at the container's own /home/agent/.claude/{skills,plugins}.
+func TestCreateContainerOverlayWithoutHostHome(t *testing.T) {
+	mock := &MockCommander{
+		Results: []MockResult{
+			{ExitCode: 0}, // docker create
+			{ExitCode: 0}, // docker start
+		},
+	}
+
+	opts := ContainerOpts{
+		Name:               "claudebox-abc123",
+		ImageName:          "claudebox-agent:latest",
+		ProjectPath:        "/projects/foo",
+		Worktree:           "main",
+		ComposePrefix:      "claudebox-abc123",
+		NetworkName:        "claudebox-net",
+		SkillsOverlayMount: "/overlays/implementer/skills",
+		Config:             config.Defaults(),
+	}
+
+	if err := CreateContainer(mock, opts); err != nil {
+		t.Fatal(err)
+	}
+
+	args := strings.Join(mock.Calls[0].Args, " ")
+	if !strings.Contains(args, "-v /overlays/implementer/skills:/home/agent/.claude/skills") {
+		t.Errorf("missing skills overlay mount in: %s", args)
+	}
+}
+
+// TestCreateContainerNoOverlayUnchanged is the DoD-4 regression: when no
+// overlay/read-only paths are configured, no overlay/`:ro` flags are added at
+// all — a plain box's args are unaffected by this change.
+func TestCreateContainerNoOverlayUnchanged(t *testing.T) {
+	mock := &MockCommander{
+		Results: []MockResult{
+			{ExitCode: 0}, // docker create
+			{ExitCode: 0}, // docker start
+		},
+	}
+
+	opts := ContainerOpts{
+		Name:          "claudebox-abc123",
+		ImageName:     "claudebox-agent:latest",
+		ProjectPath:   "/projects/foo",
+		Worktree:      "main",
+		ComposePrefix: "claudebox-abc123",
+		NetworkName:   "claudebox-net",
+		HostHome:      "/Users/jony",
+		Config:        config.Defaults(),
+	}
+
+	if err := CreateContainer(mock, opts); err != nil {
+		t.Fatal(err)
+	}
+
+	args := strings.Join(mock.Calls[0].Args, " ")
+	if strings.Contains(args, "/skills") || strings.Contains(args, "/plugins") || strings.Contains(args, ":ro") {
+		t.Errorf("expected no overlay/readonly mounts when not configured, got: %s", args)
+	}
+}
+
+// TestCreateContainerReadOnlyPaths covers the anti-tamper `:ro` rider
+// (orchestration.md §5.3/§8): declared paths are mounted read-only over the
+// RW worktree mount, without disturbing the worktree mount itself.
+func TestCreateContainerReadOnlyPaths(t *testing.T) {
+	mock := &MockCommander{
+		Results: []MockResult{
+			{ExitCode: 0}, // docker create
+			{ExitCode: 0}, // docker start
+		},
+	}
+
+	opts := ContainerOpts{
+		Name:          "claudebox-abc123",
+		ImageName:     "claudebox-agent:latest",
+		ProjectPath:   "/projects/foo",
+		Worktree:      "main",
+		ComposePrefix: "claudebox-abc123",
+		NetworkName:   "claudebox-net",
+		ReadOnlyPaths: []string{"/projects/foo/spec.md", "/projects/foo/tasks.md"},
+		Config:        config.Defaults(),
+	}
+
+	if err := CreateContainer(mock, opts); err != nil {
+		t.Fatal(err)
+	}
+
+	args := strings.Join(mock.Calls[0].Args, " ")
+	if !strings.Contains(args, "-v /projects/foo/spec.md:/projects/foo/spec.md:ro") {
+		t.Errorf("missing read-only spec.md mount in: %s", args)
+	}
+	if !strings.Contains(args, "-v /projects/foo/tasks.md:/projects/foo/tasks.md:ro") {
+		t.Errorf("missing read-only tasks.md mount in: %s", args)
+	}
+	// The RW worktree mount must still be present and unaffected.
+	if !strings.Contains(args, "-v /projects/foo:/projects/foo ") {
+		t.Errorf("missing RW worktree mount in: %s", args)
+	}
+}
+
 // TestCreateContainerSubmoduleMount covers a git submodule worktree: the
 // common git dir lives under the superproject's .git/modules/<name>, which
 // is outside the submodule's own worktree. Both the worktree and the git dir

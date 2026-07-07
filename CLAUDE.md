@@ -146,7 +146,7 @@ Proxy source files:
 `checkBindMounts` normally (a) rejects any container create/update that carries `claudebox.*` labels and (b) requires every bind mount source to be within the requesting container's own `claudebox.project-path` — this is what stops an agent from using the proxied Docker socket to run `cb run` itself, since a legitimate `cb run` sets those labels and (with `provisioning.bind_claude_dir: true`) bind-mounts `~/.claude`/`~/.agents`, both outside the project.
 
 Setting `security.allow_nested_box_creation: true` in a project's config threads a `-allownestedbox` flag into the socket-proxy launch (`EnsureSocketProxy`). When the flag is on, `checkBindMounts` runs `decideNestedBindMounts` instead of the strict path. The relaxation is **non-escalating** in a precise sense — a sibling can never gain a different project's identity, the host-port-publish privilege the requester lacks, or a host path the requester doesn't already have:
-- `claudebox.project-path`, if present, must equal the requester's own project path (`lookupRequesterInfo`, keyed by client IP the same way `lookupProjectPath` is). A sibling cannot forge a *different* project's identity.
+- `claudebox.project-path`, if present, must equal the requester's own project path **or be a subpath under it** (`lookupRequesterInfo`, keyed by client IP the same way `lookupProjectPath` is; the subpath check reuses `isSubpath`, so `/…/project-evil` is never treated as under `/…/project`). This covers change-boxes launched from a git worktree under the project (e.g. `<project>/.worktrees/<branch>`), which is a subpath, never an exact match. A sibling still cannot forge a *different, unrelated* project's identity.
 - `claudebox.allow-port-publish`: if the request sets it truthy (see `isTruthyLabel`), the requester's own container must already carry `claudebox.allow-port-publish=true`. This label exempts a container from `-droppublishports` (see `allowsPortPublish` in `portbindings.go`) so it can bind **host** ports — a real host privilege that an unprivileged requester must not be able to mint into a sibling.
 - A bind mount source outside the requester's project is allowed **iff** it is a subpath of one of the requester's **own** existing mount sources (fetched from `GET /containers/json`'s per-container `Mounts` array via `lookupRequesterInfo`). A sibling can only ever be handed a host path the requester already had — no new host path is ever exposed.
 - `claudebox.worktree` / `claudebox.compose-prefix` / `claudebox.managed` are deliberately **not** pinned to the requester's values (a legit sibling for a different worktree has a different worktree label → different deterministic compose-prefix). They remain forgeable, but only *within the same project* (project-path is pinned) — a within-project isolation nuance (e.g. worktree-visibility scoping), not a host escape or cross-project break.
@@ -161,6 +161,13 @@ This is a **proxy-wide, host-wide singleton** setting: there is one shared socke
 The proxy also reads `SP_ALLOWNESTEDBOX` as the flag default — ensure it isn't stray-set truthy in the environment where the proxy container launches.
 
 The exact regex strings in `EnsureSocketProxy` (`internal/docker/proxy.go`) are load-bearing — changes break allowed Docker API paths.
+
+#### Per-agent provisioning overlay + read-only rider (`provisioning.skills_overlay`/`plugins_overlay`/`readonly_paths`)
+
+Two isolation mechanisms for Mode-B (Conductor-driven) agents, both wired in `internal/docker/container.go`'s `CreateContainer` and empty-by-default (a plain box is unaffected when neither is configured):
+
+- **Skill/plugin overlay** (orchestration.md §8, agent-definition.md §5.1/§11.3): `provisioning.skills_overlay` / `provisioning.plugins_overlay` are host paths bind-mounted at `<HostHome>/.claude/skills` and `<HostHome>/.claude/plugins` — the same host-facing path `~/.claude` resolves through (or directly at the container's own `/home/agent/.claude/{skills,plugins}` when `HostHome` isn't set). This **replaces**, not merges with, whatever the host operator has there, so no host-operator skill/plugin scope leaks into the agent's sandbox. The project's own worktree skills (`<project>/.claude/skills`) are a separate mount, untouched by this overlay — they reach the agent "for free."
+- **Read-only rider** (`provisioning.readonly_paths`, orchestration.md §5.3/§8): a list of paths (relative to the project root, or absolute) bind-mounted `:ro` over the RW worktree mount — e.g. a change's `spec.md`/`tasks.md`/declared test paths, so an Implementer agent cannot tamper with what it is graded against. Rides the same seam as the overlay above (~15–30 LOC); relative paths are resolved against `projectPath` in `internal/cmd/run.go` before being passed to `CreateContainer`.
 
 ### Container image (`container/` → `claudebox-agent:latest`)
 
@@ -189,7 +196,7 @@ resources: { cpus: 2, memory: 8g, tmpfs_size: 2g }
 network: { expose_host_ports: [] }
 env: {}
 claude: { model: opus, max_turns: 50, system_prompt: "", idle_notification: true }
-provisioning: { legacy_claude_dir: true, elements: [] }
+provisioning: { legacy_claude_dir: true, elements: [], skills_overlay: "", plugins_overlay: "", readonly_paths: [] }
 docker: { testcontainers: false }
 security: { allow_nested_box_creation: false }
 ```

@@ -21,7 +21,24 @@ type ContainerOpts struct {
 	HostHome       string // host user home (e.g. /Users/jony); used for mount targets
 	ClaudeDirMount string // host path to ~/.claude; if non-empty, bind-mounted at <HostHome>/.claude
 	AgentsDirMount string // host path to ~/.agents; if non-empty, bind-mounted at <HostHome>/.agents
-	Config         config.Config
+
+	// SkillsOverlayMount / PluginsOverlayMount: host paths to a per-agent
+	// provisioning overlay; if non-empty, bind-mounted over the box's
+	// ~/.claude/skills and ~/.claude/plugins respectively, REPLACING whatever
+	// the host operator has there (orchestration.md §8, agent-definition.md
+	// §5.1/§11.3). Empty-by-default: no overlay mount is added, so a plain
+	// box's ~/.claude is unchanged.
+	SkillsOverlayMount  string
+	PluginsOverlayMount string
+
+	// ReadOnlyPaths: absolute host paths (already resolved against
+	// ProjectPath by the caller) bind-mounted read-only over the RW worktree
+	// mount — the anti-tamper `:ro` rider (orchestration.md §5.3/§8). Rides
+	// the same overlay seam as the skills/plugins overlay above. Nil/empty:
+	// no read-only mounts are added.
+	ReadOnlyPaths []string
+
+	Config config.Config
 }
 
 // CreateContainer creates and starts a new claudebox container.
@@ -66,6 +83,36 @@ func CreateContainer(cmd Commander, opts ContainerOpts) error {
 	}
 	if opts.AgentsDirMount != "" && opts.HostHome != "" {
 		args = append(args, "-v", fmt.Sprintf("%s:%s/.agents", opts.AgentsDirMount, opts.HostHome))
+	}
+
+	// Per-agent skill/plugin provisioning overlay (orchestration.md §8,
+	// agent-definition.md §5.1/§11.3): mounted at the SAME host-facing path
+	// ~/.claude resolves through (<HostHome>/.claude when HostHome is set —
+	// the same path ClaudeDirMount above lands at and /home/agent/.claude is
+	// later symlinked to — otherwise the container's own /home/agent/.claude
+	// directly). This shadows exactly the skills/plugins subdirectories,
+	// replacing the host operator's scope there, while leaving auth,
+	// CLAUDE.md, MCP config, and the project's own worktree
+	// (<project>/.claude/skills) untouched. Empty-by-default: when neither
+	// field is set, no overlay mount is added and the box is unchanged.
+	claudeHome := "/home/agent/.claude"
+	if opts.HostHome != "" {
+		claudeHome = filepath.Join(opts.HostHome, ".claude")
+	}
+	if opts.SkillsOverlayMount != "" {
+		args = append(args, "-v", fmt.Sprintf("%s:%s/skills", opts.SkillsOverlayMount, claudeHome))
+	}
+	if opts.PluginsOverlayMount != "" {
+		args = append(args, "-v", fmt.Sprintf("%s:%s/plugins", opts.PluginsOverlayMount, claudeHome))
+	}
+
+	// Read-only rider (orchestration.md §5.3/§8): nest a `:ro` bind mount over
+	// each declared path so a write from inside the box fails, without
+	// affecting the rest of the RW worktree mount above. Paths mirror 1:1
+	// between host and container (mountRoot is mounted at its own host path),
+	// so the same absolute path is used on both sides.
+	for _, p := range opts.ReadOnlyPaths {
+		args = append(args, "-v", fmt.Sprintf("%s:%s:ro", p, p))
 	}
 
 	args = append(args,
