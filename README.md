@@ -52,6 +52,9 @@ cb shell
 # Resume a previous Claude session
 cb attach
 
+# Run a command in a running box non-interactively (for scripts/automation)
+cb exec mybox claude -p "..." --output-format stream-json
+
 # List all claudebox containers
 cb list
 
@@ -91,6 +94,7 @@ claude:
 | `cb run` | *(default)* | Create container (if needed) and start a Claude session |
 | `cb shell` | | Interactive bash in the container |
 | `cb attach` | | Resume a Claude session (`claude --resume`) |
+| `cb exec [--workdir <path>] [-e KEY=VAL ...] <box> <command> [args...]` | | Run a command in a running box non-interactively, streaming stdio through and propagating the exit code |
 | `cb list` | `cb ls` | List all claudebox containers |
 | `cb destroy [name]` | `cb rm` | Remove a container (default: current project) |
 | `cb build` | | Build proxy + agent Docker images |

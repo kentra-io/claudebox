@@ -17,6 +17,8 @@ Usage:
   cb run              Create container (if needed) and start a Claude session
   cb shell            Open interactive bash in the container
   cb attach           Resume a Claude session (claude --resume)
+  cb exec <box> <cmd> [args...]  Run a command in a running box non-interactively
+                      (e.g. cb exec mybox claude -p "..." --output-format stream-json)
   cb list             List all claudebox containers
   cb destroy [name]   Remove a container (default: current project)
   cb build            Build proxy and agent Docker images
@@ -69,6 +71,14 @@ func run(args []string) int {
 
 	case "attach":
 		return cmd.AttachCommand(realCmd())
+
+	case "exec":
+		execArgs, err := cmd.ParseExecArgs(args[1:])
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "%v\nUsage: cb exec [--workdir <path>] [-e KEY=VAL ...] <box> <command> [args...]\n", err)
+			return 1
+		}
+		return cmd.ExecCommand(realCmd(), execArgs)
 
 	case "list", "ls":
 		return cmd.ListCommand(realCmd())
