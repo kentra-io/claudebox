@@ -198,9 +198,16 @@ func collectBindSources(req bindMountCreateRequest) []string {
 // privilege the requester itself lacks):
 //
 //  1. claudebox.project-path, if present, must equal the requester's own
-//     project path. A sibling can declare itself part of the requester's
-//     project, but it can never forge a DIFFERENT project's identity to
-//     escape that project's boundary by proxy.
+//     project path OR be a subpath under it. This covers the real use case:
+//     a change-box runs in a git worktree under the project (e.g.
+//     "<project>/.worktrees/<branch>"), so its project-path is a subpath of
+//     the requester's, never an exact match. A sibling can declare itself
+//     part of the requester's project (at or under its own path), but it can
+//     never forge a DIFFERENT, unrelated project's identity — nor a mere
+//     sibling directory that happens to share a path prefix (isSubpath
+//     enforces a path-separator boundary, so e.g. a project at
+//     "/…/harness-evil" is not treated as under "/…/harness") — to escape
+//     that project's boundary by proxy.
 //  2. claudebox.allow-port-publish: if the request sets it truthy, the
 //     requester's OWN container must already carry
 //     claudebox.allow-port-publish=true. This label is a real HOST privilege
@@ -232,8 +239,11 @@ func decideNestedBindMounts(requesterProjectPath string, requesterMounts []strin
 		if !strings.HasPrefix(strings.ToLower(key), "claudebox.") {
 			continue
 		}
-		if strings.EqualFold(key, "claudebox.project-path") && filepath.Clean(val) != cleanProject {
-			return fmt.Errorf("claudebox.project-path label %q does not match requester's own project path %q — nested box creation cannot forge a different project", val, requesterProjectPath)
+		if strings.EqualFold(key, "claudebox.project-path") {
+			cleanVal := filepath.Clean(val)
+			if !isSubpath(cleanVal, cleanProject) {
+				return fmt.Errorf("claudebox.project-path label %q is not the requester's own project path %q or a subpath under it — nested box creation cannot forge a different project", val, requesterProjectPath)
+			}
 		}
 		if strings.EqualFold(key, "claudebox.allow-port-publish") && isTruthyLabel(val) && !requesterHasPortPublish {
 			return fmt.Errorf("claudebox.allow-port-publish=%q is not allowed — the requester does not hold the port-publish privilege, so it cannot grant it to a sibling", val)
@@ -301,13 +311,13 @@ func lookupProjectPath(remoteAddr string) (string, error) {
 	return projectPath, err
 }
 
-// lookupRequesterInfo finds the requesting container's claudebox.project-path
-// label, the source paths of its own bind mounts, AND its own label set,
-// matching by client IP the same way lookupProjectPath does. The mount
-// sources and labels are what the -allownestedbox relaxation uses to prove a
-// sibling is only ever handed access/privileges the requester already holds —
-// no new host path and no new host-port-publish privilege are ever exposed.
-func lookupRequesterInfo(remoteAddr string) (projectPath string, mountSources []string, labels map[string]string, err error) {
+// findRequesterContainer finds the running container whose network IP matches
+// the requesting client, keyed by client IP the same way lookupProjectPath is.
+// It is the shared IP-match used by both lookupRequesterInfo (bind-mount +
+// label relaxation) and lookupRequesterHostConfig (the CapAdd/SecurityOpt
+// subset relaxation) so the two never diverge on how "the requester" is
+// identified.
+func findRequesterContainer(remoteAddr string) (containerListEntry, error) {
 	clientIP, _, splitErr := net.SplitHostPort(remoteAddr)
 	if splitErr != nil {
 		// remoteAddr might not have a port
@@ -316,7 +326,7 @@ func lookupRequesterInfo(remoteAddr string) (projectPath string, mountSources []
 
 	containers, err := listContainers()
 	if err != nil {
-		return "", nil, nil, fmt.Errorf("failed to list containers: %w", err)
+		return containerListEntry{}, fmt.Errorf("failed to list containers: %w", err)
 	}
 
 	for _, c := range containers {
@@ -324,24 +334,104 @@ func lookupRequesterInfo(remoteAddr string) (projectPath string, mountSources []
 			continue
 		}
 		for _, net := range c.NetworkSettings.Networks {
-			if net.IPAddress != clientIP {
-				continue
+			if net.IPAddress == clientIP {
+				return c, nil
 			}
-			pp, ok := c.Labels["claudebox.project-path"]
-			if !ok || pp == "" {
-				return "", nil, nil, fmt.Errorf("container %s has no claudebox.project-path label", c.ID[:12])
-			}
-			var sources []string
-			for _, m := range c.Mounts {
-				if strings.EqualFold(m.Type, "bind") && m.Source != "" {
-					sources = append(sources, m.Source)
-				}
-			}
-			return pp, sources, c.Labels, nil
 		}
 	}
 
-	return "", nil, nil, fmt.Errorf("no container found with IP %s", clientIP)
+	return containerListEntry{}, fmt.Errorf("no container found with IP %s", clientIP)
+}
+
+// lookupRequesterInfo finds the requesting container's claudebox.project-path
+// label, the source paths of its own bind mounts, AND its own label set,
+// matching by client IP the same way lookupProjectPath does. The mount
+// sources and labels are what the -allownestedbox relaxation uses to prove a
+// sibling is only ever handed access/privileges the requester already holds —
+// no new host path and no new host-port-publish privilege are ever exposed.
+func lookupRequesterInfo(remoteAddr string) (projectPath string, mountSources []string, labels map[string]string, err error) {
+	c, err := findRequesterContainer(remoteAddr)
+	if err != nil {
+		return "", nil, nil, err
+	}
+	pp, ok := c.Labels["claudebox.project-path"]
+	if !ok || pp == "" {
+		return "", nil, nil, fmt.Errorf("container %s has no claudebox.project-path label", c.ID[:12])
+	}
+	var sources []string
+	for _, m := range c.Mounts {
+		if strings.EqualFold(m.Type, "bind") && m.Source != "" {
+			sources = append(sources, m.Source)
+		}
+	}
+	return pp, sources, c.Labels, nil
+}
+
+// inspectHostConfig captures the CapAdd/SecurityOpt of a container from a full
+// GET /containers/<id>/json inspect — these are NOT present on the
+// GET /containers/json list entries (which carry only a HostConfig summary),
+// so the CapAdd/SecurityOpt subset relaxation needs a per-container inspect.
+type inspectHostConfig struct {
+	CapAdd      []string `json:"CapAdd"`
+	SecurityOpt []string `json:"SecurityOpt"`
+}
+
+type containerInspect struct {
+	HostConfig *inspectHostConfig `json:"HostConfig"`
+}
+
+// inspectContainer fetches a single container's full inspect JSON directly over
+// the Docker socket (not through the proxy), the same dial pattern as
+// listContainers.
+func inspectContainer(id string) (*containerInspect, error) {
+	client := &http.Client{
+		Transport: &http.Transport{
+			DialContext: func(_ context.Context, _, _ string) (net.Conn, error) {
+				return net.Dial("unix", "/var/run/docker.sock")
+			},
+		},
+	}
+
+	resp, err := client.Get("http://localhost/v1.45/containers/" + id + "/json")
+	if err != nil {
+		return nil, fmt.Errorf("docker inspect request failed: %w", err)
+	}
+	defer resp.Body.Close()
+
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return nil, fmt.Errorf("failed to read docker inspect response: %w", err)
+	}
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("docker inspect returned %d: %s", resp.StatusCode, string(body))
+	}
+
+	var ci containerInspect
+	if err := json.Unmarshal(body, &ci); err != nil {
+		return nil, fmt.Errorf("failed to parse container inspect: %w", err)
+	}
+	return &ci, nil
+}
+
+// lookupRequesterHostConfig returns the requesting container's OWN
+// HostConfig.CapAdd and HostConfig.SecurityOpt, matching by client IP. These
+// are what the -allownestedbox CapAdd/SecurityOpt relaxation checks a sibling
+// request against: a sibling may only ever carry capabilities / security
+// options the requester itself already holds (subset), so nested box creation
+// can never escalate beyond the requester.
+func lookupRequesterHostConfig(remoteAddr string) (capAdd []string, securityOpt []string, err error) {
+	c, err := findRequesterContainer(remoteAddr)
+	if err != nil {
+		return nil, nil, err
+	}
+	ci, err := inspectContainer(c.ID)
+	if err != nil {
+		return nil, nil, err
+	}
+	if ci.HostConfig == nil {
+		return nil, nil, nil
+	}
+	return ci.HostConfig.CapAdd, ci.HostConfig.SecurityOpt, nil
 }
 
 // listContainers queries the Docker daemon over the Unix socket to get all

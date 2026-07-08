@@ -1,6 +1,7 @@
 package docker
 
 import (
+	"encoding/json"
 	"fmt"
 	"path/filepath"
 	"strings"
@@ -21,7 +22,14 @@ type ContainerOpts struct {
 	HostHome       string // host user home (e.g. /Users/jony); used for mount targets
 	ClaudeDirMount string // host path to ~/.claude; if non-empty, bind-mounted at <HostHome>/.claude
 	AgentsDirMount string // host path to ~/.agents; if non-empty, bind-mounted at <HostHome>/.agents
-	Config         config.Config
+
+	// ReadOnlyPaths: absolute host paths (already resolved against
+	// ProjectPath by the caller) bind-mounted read-only over the RW worktree
+	// mount — the anti-tamper `:ro` rider (orchestration.md §5.3/§8). Nil/empty:
+	// no read-only mounts are added.
+	ReadOnlyPaths []string
+
+	Config config.Config
 }
 
 // CreateContainer creates and starts a new claudebox container.
@@ -68,6 +76,15 @@ func CreateContainer(cmd Commander, opts ContainerOpts) error {
 		args = append(args, "-v", fmt.Sprintf("%s:%s/.agents", opts.AgentsDirMount, opts.HostHome))
 	}
 
+	// Read-only rider (orchestration.md §5.3/§8): nest a `:ro` bind mount over
+	// each declared path so a write from inside the box fails, without
+	// affecting the rest of the RW worktree mount above. Paths mirror 1:1
+	// between host and container (mountRoot is mounted at its own host path),
+	// so the same absolute path is used on both sides.
+	for _, p := range opts.ReadOnlyPaths {
+		args = append(args, "-v", fmt.Sprintf("%s:%s:ro", p, p))
+	}
+
 	args = append(args,
 		"-w", opts.ProjectPath,
 		"-e", "DOCKER_HOST=tcp://claudebox-socket-proxy:2375",
@@ -110,6 +127,41 @@ func isSubpath(parent, child string) bool {
 		return false
 	}
 	return true
+}
+
+// BindMount is one entry of a container's `docker inspect` Mounts array —
+// used to recover the real HOST source paths of a running box's own mounts.
+type BindMount struct {
+	Type        string `json:"Type"`
+	Source      string `json:"Source"`
+	Destination string `json:"Destination"`
+}
+
+// InspectMounts returns a container's mounts via `docker inspect`.
+//
+// Purpose: in-box credential sourcing (see cmd.RunCommand's claude_dir_source
+// path). When cb runs INSIDE a claudebox box, it self-inspects to find the
+// real host Source of its own ~/.claude mount, so it can read that dir's
+// .credentials.json and inject it into a freshly-created sibling box. Goes
+// through the Commander (the proxy allows GET /containers/<id>/json), the same
+// self-inspection pattern the proxy's own lookupRequesterInfo uses.
+func InspectMounts(cmd Commander, name string) ([]BindMount, error) {
+	stdout, stderr, exitCode, err := cmd.Run("docker", "inspect", "-f", "{{json .Mounts}}", name)
+	if err != nil {
+		return nil, fmt.Errorf("docker inspect %s: %w", name, err)
+	}
+	if exitCode != 0 {
+		return nil, fmt.Errorf("docker inspect %s exited %d: %s", name, exitCode, stderr)
+	}
+	trimmed := strings.TrimSpace(stdout)
+	if trimmed == "" || trimmed == "null" {
+		return nil, nil
+	}
+	var mounts []BindMount
+	if err := json.Unmarshal([]byte(trimmed), &mounts); err != nil {
+		return nil, fmt.Errorf("parse mounts for %s: %w", name, err)
+	}
+	return mounts, nil
 }
 
 // DestroyContainer force-removes a container.

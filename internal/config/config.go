@@ -66,6 +66,33 @@ type ProvisioningConfig struct {
 	// When true, takes precedence over LegacyClaudeDir.
 	BindClaudeDir *bool    `yaml:"bind_claude_dir"`
 	Elements      []string `yaml:"elements"`
+
+	// ClaudeDirSource is the path to a caller-materialized `.claude` directory
+	// (skills/, plugins/, settings.json, a role CLAUDE.md; NO credentials) that
+	// becomes the box's entire ~/.claude — the per-agent provisioning seam for
+	// Mode-B (Conductor-driven) agents (orchestration.md §8, agent-definition.md
+	// §5.1/§11.3). When set, cb COPIES this dir into the container (writable,
+	// container-local) instead of binding/copying the host ~/.claude, so NO
+	// host-operator scope (global CLAUDE.md, commands/, agents/, daemon/session
+	// state) leaks in; only .credentials.json is injected separately so the box
+	// can authenticate. cb does NOT assemble the dir's contents — the caller
+	// (orchestration / agent-def) materializes it, typically under the worktree.
+	// Empty-by-default: unset means today's host-based provisioning, unchanged.
+	ClaudeDirSource string `yaml:"claude_dir_source"`
+
+	// ReadOnlyPaths lists paths (absolute, or relative to the project root)
+	// that are bind-mounted read-only over the RW worktree mount — e.g. a
+	// change's spec.md/tasks.md/declared test paths, so an agent cannot
+	// tamper with what it is graded against (anti-reward-hacking guard,
+	// orchestration.md §5.3/§8). Empty-by-default: no paths are made
+	// read-only unless declared.
+	ReadOnlyPaths []string `yaml:"readonly_paths"`
+}
+
+// HasClaudeDirSource reports whether a caller-materialized .claude source is
+// configured (the per-agent provisioning mode).
+func (p ProvisioningConfig) HasClaudeDirSource() bool {
+	return p.ClaudeDirSource != ""
 }
 
 // IsBindMount returns true when BindClaudeDir is explicitly set to true.
@@ -246,6 +273,12 @@ func LoadFrom(r io.Reader, getenv ...func(string) string) (Config, error) {
 	}
 	if overlay.Provisioning.Elements != nil {
 		cfg.Provisioning.Elements = overlay.Provisioning.Elements
+	}
+	if overlay.Provisioning.ClaudeDirSource != "" {
+		cfg.Provisioning.ClaudeDirSource = overlay.Provisioning.ClaudeDirSource
+	}
+	if overlay.Provisioning.ReadOnlyPaths != nil {
+		cfg.Provisioning.ReadOnlyPaths = overlay.Provisioning.ReadOnlyPaths
 	}
 	if overlay.Docker.Testcontainers != nil {
 		cfg.Docker.Testcontainers = overlay.Docker.Testcontainers

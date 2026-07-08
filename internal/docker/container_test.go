@@ -72,6 +72,77 @@ func TestCreateContainerArgs(t *testing.T) {
 	}
 }
 
+// TestCreateContainerNoReadOnlyUnchanged is the DoD-4 regression: when no
+// read-only paths are configured, no `:ro` flag is added at all — a plain
+// box's args are unaffected by this change.
+func TestCreateContainerNoReadOnlyUnchanged(t *testing.T) {
+	mock := &MockCommander{
+		Results: []MockResult{
+			{ExitCode: 0}, // docker create
+			{ExitCode: 0}, // docker start
+		},
+	}
+
+	opts := ContainerOpts{
+		Name:          "claudebox-abc123",
+		ImageName:     "claudebox-agent:latest",
+		ProjectPath:   "/projects/foo",
+		Worktree:      "main",
+		ComposePrefix: "claudebox-abc123",
+		NetworkName:   "claudebox-net",
+		HostHome:      "/Users/jony",
+		Config:        config.Defaults(),
+	}
+
+	if err := CreateContainer(mock, opts); err != nil {
+		t.Fatal(err)
+	}
+
+	args := strings.Join(mock.Calls[0].Args, " ")
+	if strings.Contains(args, ":ro") {
+		t.Errorf("expected no read-only mounts when not configured, got: %s", args)
+	}
+}
+
+// TestCreateContainerReadOnlyPaths covers the anti-tamper `:ro` rider
+// (orchestration.md §5.3/§8): declared paths are mounted read-only over the
+// RW worktree mount, without disturbing the worktree mount itself.
+func TestCreateContainerReadOnlyPaths(t *testing.T) {
+	mock := &MockCommander{
+		Results: []MockResult{
+			{ExitCode: 0}, // docker create
+			{ExitCode: 0}, // docker start
+		},
+	}
+
+	opts := ContainerOpts{
+		Name:          "claudebox-abc123",
+		ImageName:     "claudebox-agent:latest",
+		ProjectPath:   "/projects/foo",
+		Worktree:      "main",
+		ComposePrefix: "claudebox-abc123",
+		NetworkName:   "claudebox-net",
+		ReadOnlyPaths: []string{"/projects/foo/spec.md", "/projects/foo/tasks.md"},
+		Config:        config.Defaults(),
+	}
+
+	if err := CreateContainer(mock, opts); err != nil {
+		t.Fatal(err)
+	}
+
+	args := strings.Join(mock.Calls[0].Args, " ")
+	if !strings.Contains(args, "-v /projects/foo/spec.md:/projects/foo/spec.md:ro") {
+		t.Errorf("missing read-only spec.md mount in: %s", args)
+	}
+	if !strings.Contains(args, "-v /projects/foo/tasks.md:/projects/foo/tasks.md:ro") {
+		t.Errorf("missing read-only tasks.md mount in: %s", args)
+	}
+	// The RW worktree mount must still be present and unaffected.
+	if !strings.Contains(args, "-v /projects/foo:/projects/foo ") {
+		t.Errorf("missing RW worktree mount in: %s", args)
+	}
+}
+
 // TestCreateContainerSubmoduleMount covers a git submodule worktree: the
 // common git dir lives under the superproject's .git/modules/<name>, which
 // is outside the submodule's own worktree. Both the worktree and the git dir
@@ -226,6 +297,53 @@ func TestCreateContainerNoGitDir(t *testing.T) {
 	}
 	if !strings.Contains(args, "-v /projects/foo:/projects/foo") {
 		t.Errorf("missing project path mount in: %s", args)
+	}
+}
+
+func TestInspectMountsParsing(t *testing.T) {
+	// Real-shape `docker inspect -f {{json .Mounts}}` output for a box that
+	// bind-mounts the project 1:1 plus the host ~/.claude and ~/.agents.
+	mountsJSON := `[
+		{"Type":"bind","Source":"/Users/jony/code/kentra/harness","Destination":"/Users/jony/code/kentra/harness","Mode":"","RW":true},
+		{"Type":"bind","Source":"/Users/jony/.claude","Destination":"/Users/jony/.claude","Mode":"","RW":true},
+		{"Type":"bind","Source":"/Users/jony/.agents","Destination":"/Users/jony/.agents","Mode":"","RW":true}
+	]`
+	mock := &MockCommander{
+		Results: []MockResult{{Stdout: mountsJSON, ExitCode: 0}},
+	}
+
+	mounts, err := InspectMounts(mock, "claudebox-abc123")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(mounts) != 3 {
+		t.Fatalf("expected 3 mounts, got %d", len(mounts))
+	}
+	if mounts[1].Source != "/Users/jony/.claude" || mounts[1].Destination != "/Users/jony/.claude" {
+		t.Fatalf("unexpected .claude mount: %+v", mounts[1])
+	}
+	// Verify the docker inspect invocation shape (proxy allows GET inspect).
+	args := strings.Join(mock.Calls[0].Args, " ")
+	if !strings.Contains(args, "inspect") || !strings.Contains(args, ".Mounts") {
+		t.Fatalf("expected `docker inspect ... .Mounts`, got: %s", args)
+	}
+}
+
+func TestInspectMountsNull(t *testing.T) {
+	mock := &MockCommander{Results: []MockResult{{Stdout: "null\n", ExitCode: 0}}}
+	mounts, err := InspectMounts(mock, "c")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if mounts != nil {
+		t.Fatalf("expected nil mounts for null, got %v", mounts)
+	}
+}
+
+func TestInspectMountsError(t *testing.T) {
+	mock := &MockCommander{Results: []MockResult{{Stderr: "No such object", ExitCode: 1}}}
+	if _, err := InspectMounts(mock, "missing"); err == nil {
+		t.Fatal("expected error on non-zero exit")
 	}
 }
 

@@ -76,6 +76,49 @@ func (p *ClaudeDirProvisioner) Provision(name string) error {
 	return CopyClaudeDir(p.Cmd, name)
 }
 
+// CopyClaudeDirFrom copies a caller-materialized `.claude` directory (sourceDir)
+// into the container as /home/agent/.claude — the per-agent provisioning mode
+// (config.Provisioning.ClaudeDirSource). Unlike CopyClaudeDir it does NOT read
+// the host ~/.claude and does NOT rewrite host-home paths in settings.json: the
+// source is caller-authored for the container, so its paths are already
+// container-correct. Contents are copied (not bind-mounted) so the box's writes
+// (cache/session state) stay container-local and never leak back into the
+// worktree source. Symlinks are dereferenced (cp -RLp) exactly like CopyClaudeDir.
+func CopyClaudeDirFrom(cmd Commander, containerName, sourceDir string) error {
+	info, err := os.Stat(sourceDir)
+	if err != nil {
+		return fmt.Errorf("claude_dir_source %q: %w", sourceDir, err)
+	}
+	if !info.IsDir() {
+		return fmt.Errorf("claude_dir_source %q is not a directory", sourceDir)
+	}
+
+	// sourceDir contents → tmp/.claude → tar into container /home/agent/ so it
+	// lands as /home/agent/.claude. Source dir and container name are passed as
+	// positional args ($1, $2) to avoid shell injection from path metacharacters.
+	_, stderr, exitCode, err := cmd.Run("sh", "-c",
+		`tmp=$(mktemp -d) && mkdir "$tmp/.claude" && cp -RLp "$1/." "$tmp/.claude/" 2>/dev/null; docker exec "$2" mkdir -p /home/agent/.claude && tar cf - -C "$tmp" .claude | docker exec -i "$2" tar --no-same-owner -xf - -C /home/agent/; rc=$?; rm -rf "$tmp"; exit $rc`,
+		"--", sourceDir, containerName)
+	if err != nil {
+		return fmt.Errorf("copy claude_dir_source failed: %w", err)
+	}
+	if exitCode != 0 {
+		return fmt.Errorf("copy claude_dir_source exited %d: %s", exitCode, stderr)
+	}
+	return nil
+}
+
+// ClaudeDirSourceProvisioner copies a caller-materialized .claude directory into
+// the container (the config.Provisioning.ClaudeDirSource mode).
+type ClaudeDirSourceProvisioner struct {
+	Cmd       Commander
+	SourceDir string
+}
+
+func (p *ClaudeDirSourceProvisioner) Provision(name string) error {
+	return CopyClaudeDirFrom(p.Cmd, name, p.SourceDir)
+}
+
 // CredentialsProvisioner wraps ProvisionKeychainCredentials for use in a ContextBundle.
 type CredentialsProvisioner struct{ Cmd Commander }
 
@@ -200,15 +243,21 @@ func ProvisionKeychainCredentials(cmd Commander, containerName string) error {
 		return fmt.Errorf("failed to read credentials from Keychain (requires macOS). Make sure you are logged in: claude auth login")
 	}
 
-	credentials := stdout
+	if err := validateOAuthCredentials(stdout); err != nil {
+		return err
+	}
+	return writeCredentialsToContainer(cmd, containerName, stdout)
+}
 
-	// Validate JSON structure
+// validateOAuthCredentials checks that a credentials blob is the JSON shape
+// Claude Code expects (claudeAiOauth.accessToken) and that the token is not
+// expired. Shared by the keychain (macOS) and file (in-box/Linux) credential
+// paths so both enforce identical structure.
+func validateOAuthCredentials(credentials string) error {
 	var parsed map[string]interface{}
 	if err := json.Unmarshal([]byte(credentials), &parsed); err != nil {
-		return fmt.Errorf("keychain credentials are not valid JSON. Re-run: claude auth login")
+		return fmt.Errorf("credentials are not valid JSON. Re-run: claude auth login")
 	}
-
-	// Check for accessToken
 	oauth, ok := parsed["claudeAiOauth"].(map[string]interface{})
 	if !ok {
 		return fmt.Errorf("credentials missing claudeAiOauth. Re-run: claude auth login")
@@ -216,15 +265,19 @@ func ProvisionKeychainCredentials(cmd Commander, containerName string) error {
 	if _, ok := oauth["accessToken"].(string); !ok {
 		return fmt.Errorf("credentials missing accessToken. Re-run: claude auth login")
 	}
-
-	// Check token expiration
 	if expiresAt, ok := oauth["expiresAt"].(string); ok {
 		if t, err := time.Parse(time.RFC3339, expiresAt); err == nil && time.Now().After(t) {
 			return fmt.Errorf("access token expired at %s. Re-run: claude auth login", expiresAt)
 		}
 	}
+	return nil
+}
 
-	// Write .credentials.json into container
+// writeCredentialsToContainer injects the validated credentials blob and the
+// .claude.json onboarding marker INTO the container (via docker exec -i, so the
+// token lands only inside the container — never on the host / worktree). Shared
+// by the keychain and file credential paths.
+func writeCredentialsToContainer(cmd Commander, containerName, credentials string) error {
 	if err := runDockerWithInput(cmd, credentials,
 		"exec", "-i", containerName,
 		"sh", "-c", "mkdir -p /home/agent/.claude && cat > /home/agent/.claude/.credentials.json && chmod 600 /home/agent/.claude/.credentials.json"); err != nil {
@@ -247,4 +300,32 @@ func ProvisionKeychainCredentials(cmd Commander, containerName string) error {
 	}
 
 	return nil
+}
+
+// ProvisionFileCredentials reads OAuth credentials from a host .credentials.json
+// FILE (not the macOS keychain) and injects them into the container. Used by the
+// claude_dir_source provisioning mode — in particular in-box (Linux), where the
+// keychain provisioner cannot run, cb reads the outer box's own
+// ~/.claude/.credentials.json (located via self-inspect, see cmd.RunCommand) and
+// injects it into the freshly-created sibling box. The token lands ONLY inside
+// the container, never in the worktree claude_dir_source directory.
+func ProvisionFileCredentials(cmd Commander, containerName, credPath string) error {
+	data, err := os.ReadFile(credPath)
+	if err != nil {
+		return fmt.Errorf("read credentials file %q: %w (has the outer box authenticated? run 'claude auth login')", credPath, err)
+	}
+	if err := validateOAuthCredentials(string(data)); err != nil {
+		return err
+	}
+	return writeCredentialsToContainer(cmd, containerName, string(data))
+}
+
+// FileCredentialsProvisioner wraps ProvisionFileCredentials for a ContextBundle.
+type FileCredentialsProvisioner struct {
+	Cmd      Commander
+	CredPath string
+}
+
+func (p *FileCredentialsProvisioner) Provision(name string) error {
+	return ProvisionFileCredentials(p.Cmd, name, p.CredPath)
 }

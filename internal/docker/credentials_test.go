@@ -530,3 +530,147 @@ func TestCredentialsProvisionerDelegates(t *testing.T) {
 		t.Fatalf("first call should be security, got %q", mock.Calls[0].Name)
 	}
 }
+
+// --- claude_dir_source provisioning (CopyClaudeDirFrom) ---
+
+func TestCopyClaudeDirFrom(t *testing.T) {
+	source := filepath.Join(t.TempDir(), ".agent-claude")
+	if err := os.MkdirAll(filepath.Join(source, "skills"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	mock := &MockCommander{
+		Results: []MockResult{{ExitCode: 0}}, // sh -c copy
+	}
+
+	if err := CopyClaudeDirFrom(mock, "claudebox-abc123", source); err != nil {
+		t.Fatal(err)
+	}
+	if len(mock.Calls) != 1 {
+		t.Fatalf("expected 1 call, got %d", len(mock.Calls))
+	}
+	call := mock.Calls[0]
+	if call.Name != "sh" {
+		t.Fatalf("expected sh copy call, got %q", call.Name)
+	}
+	args := strings.Join(call.Args, " ")
+	// The source dir and container name are passed as positional args (injection-safe).
+	if !strings.Contains(args, source) {
+		t.Errorf("copy should reference the source dir: %s", args)
+	}
+	if !strings.Contains(args, "claudebox-abc123") {
+		t.Errorf("copy should reference the container: %s", args)
+	}
+	// Lands as /home/agent/.claude in the container.
+	if !strings.Contains(args, "/home/agent/.claude") {
+		t.Errorf("copy should target /home/agent/.claude: %s", args)
+	}
+}
+
+func TestCopyClaudeDirFromMissingSource(t *testing.T) {
+	mock := &MockCommander{}
+	err := CopyClaudeDirFrom(mock, "c", "/nonexistent/.agent-claude")
+	if err == nil {
+		t.Fatal("expected error for missing source dir")
+	}
+	if len(mock.Calls) != 0 {
+		t.Fatalf("should not shell out for a missing source, got %d calls", len(mock.Calls))
+	}
+}
+
+func TestClaudeDirSourceProvisionerDelegates(t *testing.T) {
+	source := filepath.Join(t.TempDir(), ".agent-claude")
+	if err := os.MkdirAll(source, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	mock := &MockCommander{Results: []MockResult{{ExitCode: 0}}}
+	p := &ClaudeDirSourceProvisioner{Cmd: mock, SourceDir: source}
+	if err := p.Provision("c"); err != nil {
+		t.Fatal(err)
+	}
+	if len(mock.Calls) != 1 || mock.Calls[0].Name != "sh" {
+		t.Fatalf("expected one sh copy call, got %+v", mock.Calls)
+	}
+}
+
+// --- file-based credential injection (ProvisionFileCredentials) ---
+
+func TestProvisionFileCredentials(t *testing.T) {
+	dir := t.TempDir()
+	credPath := filepath.Join(dir, ".credentials.json")
+	credJSON := `{"claudeAiOauth":{"accessToken":"tok","expiresAt":"2999-01-01T00:00:00Z"}}`
+	if err := os.WriteFile(credPath, []byte(credJSON), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	mock := &MockCommander{
+		Results: []MockResult{
+			{ExitCode: 0}, // docker exec -i inject .credentials.json
+			{ExitCode: 0}, // docker exec -i write .claude.json
+		},
+	}
+
+	if err := ProvisionFileCredentials(mock, "claudebox-abc123", credPath); err != nil {
+		t.Fatal(err)
+	}
+	if len(mock.Calls) != 2 {
+		t.Fatalf("expected 2 calls, got %d", len(mock.Calls))
+	}
+	// The credential blob is piped as stdin into the container path only.
+	credCall := mock.Calls[0]
+	if credCall.Input != credJSON {
+		t.Fatalf("credentials input mismatch: %q", credCall.Input)
+	}
+	args := strings.Join(credCall.Args, " ")
+	if !strings.Contains(args, "/home/agent/.claude/.credentials.json") {
+		t.Fatalf("should target the container credentials path: %s", args)
+	}
+	onboard := strings.Join(mock.Calls[1].Args, " ")
+	if !strings.Contains(onboard, ".claude.json") {
+		t.Fatalf("should write .claude.json onboarding marker: %s", onboard)
+	}
+}
+
+func TestProvisionFileCredentialsMissingFile(t *testing.T) {
+	mock := &MockCommander{}
+	err := ProvisionFileCredentials(mock, "c", "/nonexistent/.credentials.json")
+	if err == nil {
+		t.Fatal("expected error for missing credentials file")
+	}
+	if len(mock.Calls) != 0 {
+		t.Fatalf("should not inject anything when the file is missing, got %d calls", len(mock.Calls))
+	}
+}
+
+func TestProvisionFileCredentialsInvalidJSON(t *testing.T) {
+	dir := t.TempDir()
+	credPath := filepath.Join(dir, ".credentials.json")
+	if err := os.WriteFile(credPath, []byte("not json"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	mock := &MockCommander{}
+	err := ProvisionFileCredentials(mock, "c", credPath)
+	if err == nil {
+		t.Fatal("expected error for invalid JSON")
+	}
+	if !strings.Contains(err.Error(), "not valid JSON") {
+		t.Fatalf("expected JSON validation error, got: %v", err)
+	}
+	if len(mock.Calls) != 0 {
+		t.Fatalf("should not inject invalid credentials, got %d calls", len(mock.Calls))
+	}
+}
+
+func TestProvisionFileCredentialsExpired(t *testing.T) {
+	dir := t.TempDir()
+	credPath := filepath.Join(dir, ".credentials.json")
+	credJSON := `{"claudeAiOauth":{"accessToken":"tok","expiresAt":"2000-01-01T00:00:00Z"}}`
+	if err := os.WriteFile(credPath, []byte(credJSON), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	mock := &MockCommander{}
+	err := ProvisionFileCredentials(mock, "c", credPath)
+	if err == nil || !strings.Contains(err.Error(), "expired") {
+		t.Fatalf("expected expired-token error, got: %v", err)
+	}
+}

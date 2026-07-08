@@ -78,9 +78,10 @@ Three independent build targets with separate `go.mod` files:
 2. `EnsureImage` + `EnsureNetwork` run in parallel goroutines; `IsRunning` check runs concurrently
 3. `EnsureSocketProxy` runs after network is ready (proxy joins the network)
 4. `CreateContainer` if not already running → provision via `ContextBundle`:
+   - **`claude_dir_source` mode** (per-agent, precedence): `ClaudeDirSourceProvisioner` (copy the materialized `.claude`) → `FileCredentialsProvisioner` (inject `.credentials.json`); no host `~/.claude` bound/copied. See the `claude_dir_source` subsection below.
    - **Legacy mode** (default): `CopyClaudeDir` (copies `~/.claude` wholesale) → `ProvisionKeychainCredentials`
    - **Non-legacy mode**: `ProvisionKeychainCredentials` → element provisioners (MCP servers, git identity)
-   - Optionally `InjectIdleNotificationHook` (terminal bell on task completion)
+   - Optionally `InjectIdleNotificationHook` (terminal bell on task completion) — skipped in bind-mount and `claude_dir_source` modes
 5. `docker exec -it <name> claude --dangerously-skip-permissions` with optional `--model`, `--max-turns`, `--system-prompt`
 
 ### Commander interface (`internal/docker/client.go`)
@@ -110,12 +111,15 @@ type Provisioner interface {
 }
 ```
 
-`ContextBundle` sequences provisioners: `Add` (required, aborts on error) / `AddOptional` (warns on error, continues). Available provisioners: `ClaudeDirProvisioner`, `CredentialsProvisioner`, `MCPProvisioner`, `GitIdentityProvisioner`.
+`ContextBundle` sequences provisioners: `Add` (required, aborts on error) / `AddOptional` (warns on error, continues). Available provisioners: `ClaudeDirProvisioner`, `ClaudeDirSourceProvisioner` (copies a `claude_dir_source` dir), `CredentialsProvisioner` (macOS keychain), `FileCredentialsProvisioner` (`.credentials.json` file → container), `MCPProvisioner`, `GitIdentityProvisioner`.
 
 ### Credentials & provisioning (`internal/docker/credentials.go`)
 
-- `CopyClaudeDir`: copies `~/.claude` into container via tar, resolves symlinks, rewrites host home paths in `settings.json` to `/home/agent`
+- `CopyClaudeDir`: copies host `~/.claude` into container via tar, resolves symlinks, rewrites host home paths in `settings.json` to `/home/agent`
+- `CopyClaudeDirFrom`: copies a **caller-materialized** `.claude` dir (`claude_dir_source`) into the container as `/home/agent/.claude` — no host read, no settings.json rewrite (the source is authored for the container). Backs `ClaudeDirSourceProvisioner`.
 - `ProvisionKeychainCredentials`: **macOS-only**, uses `security find-generic-password` to extract from Keychain. Validates JSON structure (must have `claudeAiOauth.accessToken`), pipes into container via `docker exec -i`
+- `ProvisionFileCredentials`: reads a host `.credentials.json` **file** (not the keychain) and injects it — the Linux/in-box path for the `claude_dir_source` mode. Shares `validateOAuthCredentials` / `writeCredentialsToContainer` with the keychain path. Backs `FileCredentialsProvisioner`.
+- `InspectMounts`: `docker inspect -f {{json .Mounts}}` → the box's own bind mounts; used in-box to locate the host `.credentials.json` source.
 - `MCPProvisioner`: selectively copies project-specific MCP server config from host `~/.claude.json`
 - `GitIdentityProvisioner`: copies host git `user.name` and `user.email` into container
 - `InjectIdleNotificationHook`: installs Claude Code Stop hook that writes terminal bell (`\a`) on task completion
@@ -125,15 +129,15 @@ type Provisioner interface {
 6 Go files + Dockerfile, fork of wollomatic/socket-proxy. Has its own `go.mod` to exclude from parent module (files are copied into Docker build, not compiled locally).
 
 Custom flags beyond the upstream fork:
-- `-blockunsafe`: rejects dangerous HostConfig fields (Privileged, CapAdd, host PID/network/IPC modes, etc.)
+- `-blockunsafe`: rejects dangerous HostConfig fields (Privileged, CapAdd, host PID/network/IPC modes, etc.). Under `-allownestedbox`, `CapAdd`/`SecurityOpt` are relaxed to a requester-subset check (see "Nested box creation"); all other unsafe fields stay hard-blocked.
 - `-rewritecontainernames`: rewrites container names in requests so agents use their `COMPOSE_PROJECT_NAME` prefix (caches per IP, 10s TTL)
 - `-worktreevisibility`: filters `docker ps` responses to show only containers in the same worktree
 - `-droppublishports`: strips port bindings from `docker run` requests (exception: `claudebox.allow-port-publish=true` label)
 - `-allownestedbox`: opt-in, non-escalating relaxation of `checkBindMounts` so an already-running managed container can create sibling boxes — see "Nested box creation" below. Default off; passed by `EnsureSocketProxy` (`internal/docker/proxy.go`) only when the (re)creating project's config has `security.allow_nested_box_creation: true`.
 
 Proxy source files:
-- **bindmounts.go**: validates bind mount sources against requesting container's `claudebox.project-path`; also implements the `-allownestedbox` relaxation (`decideNestedBindMounts`, `lookupRequesterInfo`)
-- **hostconfig.go**: blocks dangerous HostConfig fields
+- **bindmounts.go**: validates bind mount sources against requesting container's `claudebox.project-path`; also implements the `-allownestedbox` relaxation (`decideNestedBindMounts`, `lookupRequesterInfo`, `lookupRequesterHostConfig`, `inspectContainer`)
+- **hostconfig.go**: blocks dangerous HostConfig fields (`decideUnsafeStrict`); under `-allownestedbox`, relaxes `CapAdd`/`SecurityOpt` to a requester-subset check (`decideNestedHostConfig`)
 - **portbindings.go**: strips port bindings
 - **containernames.go**: prefixes names with requester's compose prefix
 - **visibility.go**: worktree-scoped isolation
@@ -146,12 +150,18 @@ Proxy source files:
 `checkBindMounts` normally (a) rejects any container create/update that carries `claudebox.*` labels and (b) requires every bind mount source to be within the requesting container's own `claudebox.project-path` — this is what stops an agent from using the proxied Docker socket to run `cb run` itself, since a legitimate `cb run` sets those labels and (with `provisioning.bind_claude_dir: true`) bind-mounts `~/.claude`/`~/.agents`, both outside the project.
 
 Setting `security.allow_nested_box_creation: true` in a project's config threads a `-allownestedbox` flag into the socket-proxy launch (`EnsureSocketProxy`). When the flag is on, `checkBindMounts` runs `decideNestedBindMounts` instead of the strict path. The relaxation is **non-escalating** in a precise sense — a sibling can never gain a different project's identity, the host-port-publish privilege the requester lacks, or a host path the requester doesn't already have:
-- `claudebox.project-path`, if present, must equal the requester's own project path (`lookupRequesterInfo`, keyed by client IP the same way `lookupProjectPath` is). A sibling cannot forge a *different* project's identity.
+- `claudebox.project-path`, if present, must equal the requester's own project path **or be a subpath under it** (`lookupRequesterInfo`, keyed by client IP the same way `lookupProjectPath` is; the subpath check reuses `isSubpath`, so `/…/project-evil` is never treated as under `/…/project`). This covers change-boxes launched from a git worktree under the project (e.g. `<project>/.worktrees/<branch>`), which is a subpath, never an exact match. A sibling still cannot forge a *different, unrelated* project's identity.
 - `claudebox.allow-port-publish`: if the request sets it truthy (see `isTruthyLabel`), the requester's own container must already carry `claudebox.allow-port-publish=true`. This label exempts a container from `-droppublishports` (see `allowsPortPublish` in `portbindings.go`) so it can bind **host** ports — a real host privilege that an unprivileged requester must not be able to mint into a sibling.
 - A bind mount source outside the requester's project is allowed **iff** it is a subpath of one of the requester's **own** existing mount sources (fetched from `GET /containers/json`'s per-container `Mounts` array via `lookupRequesterInfo`). A sibling can only ever be handed a host path the requester already had — no new host path is ever exposed.
 - `claudebox.worktree` / `claudebox.compose-prefix` / `claudebox.managed` are deliberately **not** pinned to the requester's values (a legit sibling for a different worktree has a different worktree label → different deterministic compose-prefix). They remain forgeable, but only *within the same project* (project-path is pinned) — a within-project isolation nuance (e.g. worktree-visibility scoping), not a host escape or cross-project break.
 
-When the flag is off (the default), `checkBindMounts` runs the original, unconditional strict branch — unchanged.
+The same `-allownestedbox` flag also relaxes the `-blockunsafe` HostConfig check (`hostconfig.go` `checkUnsafeRestrictions` → `decideNestedHostConfig`), because cb hardens **every** box with `--cap-drop=ALL --cap-add=NET_RAW --security-opt=no-new-privileges` (`container.go`), which the unconditional strict block would 403 on nested creation. The relaxation is the same non-escalation shape — **a sibling can never exceed the requester**:
+- `CapAdd` is allowed **iff every requested capability is in the requester's OWN `CapAdd` set** (subset; cap names normalized so `NET_RAW`/`CAP_NET_RAW`/lowercase compare equal). A sibling asking for a capability the requester lacks (e.g. `SYS_ADMIN`) is rejected.
+- `SecurityOpt` is allowed **iff every requested option is in the requester's OWN `SecurityOpt` set** (case-insensitive subset).
+- **Everything else stays unconditionally blocked even under the flag**: `Privileged`, host `PidMode`/`NetworkMode`/`IpcMode`/`UTSMode`/`UsernsMode`/`CgroupnsMode`, `Devices`, `DeviceCgroupRules`. The requester never holds these and they are never "hardening".
+- The requester's own `CapAdd`/`SecurityOpt` come from a **full** `GET /containers/<id>/json` inspect (`lookupRequesterHostConfig` → `inspectContainer`), not the `/containers/json` list used for Mounts (which omits them), keyed by client IP the same way. `decideNestedHostConfig` is a pure function (tested in `hostconfig_test.go`).
+
+When the flag is off (the default), both `checkBindMounts` and `checkUnsafeRestrictions` run their original, unconditional strict branches (`decideUnsafeStrict` for the latter) — byte-identical, unchanged.
 
 This is a **proxy-wide, host-wide singleton** setting: there is one shared socket proxy, so enabling the flag relaxes the check for every box sharing it, and it only takes effect the next time `EnsureSocketProxy` (re)creates the proxy (whichever project's `cb run` triggers that). A later `cb run` from a *non*-opted-in project can recreate the proxy **without** the flag. To activate:
 1. Set the flag in `.claudebox/config.yaml`.
@@ -161,6 +171,18 @@ This is a **proxy-wide, host-wide singleton** setting: there is one shared socke
 The proxy also reads `SP_ALLOWNESTEDBOX` as the flag default — ensure it isn't stray-set truthy in the environment where the proxy container launches.
 
 The exact regex strings in `EnsureSocketProxy` (`internal/docker/proxy.go`) are load-bearing — changes break allowed Docker API paths.
+
+#### Per-agent provisioning (`provisioning.claude_dir_source`) + read-only rider (`provisioning.readonly_paths`)
+
+Two mechanisms for Mode-B (Conductor-driven) agents, both empty-by-default (a plain box is unaffected when neither is configured):
+
+- **`provisioning.claude_dir_source`** (orchestration.md §8, agent-definition.md §5.1/§11.3): the path to a **caller-materialized `.claude` directory** (`skills/`, `plugins/`, `settings.json`, a role `CLAUDE.md`; **NO credentials**) that becomes the box's *entire* `~/.claude`. cb does not assemble its contents — the orchestration/agent-def layer materializes it (typically under the worktree). When set, on box creation cb:
+  1. **Copies** it into the container as `/home/agent/.claude` (container-local, writable — `claude` needs to write cache/session state), via `CopyClaudeDirFrom` (source-override of the `CopyClaudeDir` tar machinery; symlinks dereferenced). Deliberately a **copy, not a bind**, so the box's writes never flow back into the worktree source.
+  2. Binds/copies **nothing else** from the host — no host `~/.claude`, `~/.agents`, global `CLAUDE.md`, `commands/`, `agents/`, or daemon/session state leaks in. This is stronger than a per-subdir overlay (which it supersedes): the whole `.claude` is purpose-built.
+  3. Injects **only** `.credentials.json` (OAuth) into the running container so `claude -p` authenticates — via `FileCredentialsProvisioner`/`ProvisionFileCredentials` (a `docker exec -i` write, so the token lands **only inside the container**, never in the worktree source). The source `.credentials.json` is located by `resolveCredentialsSource` (`internal/cmd/run.go`): **in-box** (detected via `CLAUDEBOX_CONTAINER_NAME`, where the macOS keychain is unavailable) it self-inspects the outer box's own `~/.claude` bind mount (`docker.InspectMounts`, the same self-inspection pattern the proxy's `lookupRequesterInfo` uses) and reads `<source>/.credentials.json`; **on the host** it falls back to `$HOME/.claude/.credentials.json`.
+
+  This takes precedence over the bind/legacy/element modes and fully owns the box's `~/.claude` (`buildContextBundle` checks `HasClaudeDirSource()` first; hook injection is skipped, like bind mode). See `ClaudeDirSourceProvisioner` + `FileCredentialsProvisioner` in `internal/docker/credentials.go`.
+- **Read-only rider** (`provisioning.readonly_paths`, orchestration.md §5.3/§8): a list of paths (relative to the project root, or absolute) bind-mounted `:ro` over the RW worktree mount in `CreateContainer` — e.g. a change's `spec.md`/`tasks.md`/declared test paths, so an Implementer agent cannot tamper with what it is graded against. Relative paths are resolved against `projectPath` in `internal/cmd/run.go` before being passed to `CreateContainer`.
 
 ### Container image (`container/` → `claudebox-agent:latest`)
 
@@ -189,7 +211,7 @@ resources: { cpus: 2, memory: 8g, tmpfs_size: 2g }
 network: { expose_host_ports: [] }
 env: {}
 claude: { model: opus, max_turns: 50, system_prompt: "", idle_notification: true }
-provisioning: { legacy_claude_dir: true, elements: [] }
+provisioning: { legacy_claude_dir: true, elements: [], claude_dir_source: "", readonly_paths: [] }
 docker: { testcontainers: false }
 security: { allow_nested_box_creation: false }
 ```
