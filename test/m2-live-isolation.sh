@@ -20,22 +20,26 @@
 #   5. nested-box-creation project-path subpath rule (worktree subpaths
 #      allowed; /tmp + sibling-repo paths still blocked).
 #
+# WHY `git worktree add`, NOT `cb worktree create`: `cb worktree create` AUTO-
+# RUNS `cb run` immediately, using the config resolved AT CREATION TIME — i.e.
+# the committed ROOT config (bind_claude_dir), BEFORE this script can write the
+# per-worktree claude_dir_source config. That box would host-bind ~/.claude and
+# 403 on the bind-mount check, never reaching claude_dir_source. So every box
+# step here does: git worktree add → materialize .claude + write the worktree
+# config → THEN `cb run`.
+#
 # WHERE TO RUN THIS: from INSIDE a claudebox box that already has
 # security.allow_nested_box_creation: true for its own project (i.e.
-# DOCKER_HOST already points at the shared claudebox-socket-proxy) — the
-# same context this milestone was implemented in. Every check below is a
-# NESTED box creation relative to that outer box, so ALL FIVE DoD items are
-# gated on the proxy rebuild below — none of this is runnable until then.
+# DOCKER_HOST already points at the shared claudebox-socket-proxy).
 #
 # PRECONDITION (host-only — a box's Docker access runs *through* the proxy
 # container, so it cannot replace itself):
-#   1. docker build -t claudebox-socket-proxy:latest claudebox/proxy   # already built on this branch's tip; rerun if bindmounts.go changes again
+#   1. docker build -t claudebox-socket-proxy:latest claudebox/proxy   # this revision CHANGED the proxy (hostconfig CapAdd/SecurityOpt relaxation) — rebuild required
 #   2. docker rm -f claudebox-socket-proxy
 #   3. Make sure the box invoking this script has a `cb` on PATH built from
 #      this branch: cd claudebox && go build -buildvcs=false -o ~/.local/bin/cb .
-#      (a stale cb won't thread the new config fields through, and
-#      EnsureSocketProxy won't recreate an already-running proxy, so step 2
-#      must happen before the next `cb run`/`cb worktree create` in this box)
+#      (EnsureSocketProxy won't recreate an already-running proxy, so step 2
+#      must happen before the next `cb run` in this box)
 #
 # Run from the project root this box was launched for (defaults to $PWD):
 #   M2_TEST_PROJECT=/path/to/project bash claudebox/test/m2-live-isolation.sh
@@ -49,7 +53,7 @@ PROJECT="${M2_TEST_PROJECT:-$PWD}"
 PROXY="tcp://claudebox-socket-proxy:2375"
 DECOY="M2_HOST_DECOY_$$"   # unique marker planted into host operator scope
 FAILED=0
-CLEANUP_BRANCHES=()
+CLEANUP_WORKTREES=()
 
 # Decoys planted into the shared host ~/.claude — the operator scope that must
 # NEVER reach a claude_dir_source box (which copies ONLY the materialized dir).
@@ -81,8 +85,13 @@ cleanup() {
   rm -rf "$DECOY_SKILL_DIR" "$DECOY_CMD_DIR" "$DECOY_AGENT_DIR" 2>/dev/null
   [ "$DECOY_CLAUDEMD_PREEXISTED" = 0 ] && rm -f "$DECOY_CLAUDEMD" 2>/dev/null
   cd "$PROJECT" 2>/dev/null || return
-  for b in "${CLEANUP_BRANCHES[@]}"; do
-    DOCKER_HOST="$PROXY" cb worktree rm "$b" >/dev/null 2>&1
+  for b in "${CLEANUP_WORKTREES[@]}"; do
+    # Destroy the box (through the proxy), then remove the worktree + branch.
+    local box
+    box=$(DOCKER_HOST="$PROXY" docker ps -a --filter "label=claudebox.worktree=$b" --format '{{.Names}}' 2>/dev/null | head -1)
+    [ -n "$box" ] && DOCKER_HOST="$PROXY" docker rm -f "$box" >/dev/null 2>&1
+    git worktree remove --force "$PROJECT/.worktrees/$b" >/dev/null 2>&1
+    git branch -D "$b" >/dev/null 2>&1
   done
 }
 trap cleanup EXIT
@@ -94,95 +103,66 @@ echo "cb: $(command -v cb) ($(cb --version 2>&1))"
 echo "DOCKER_HOST=${DOCKER_HOST:-<unset>}"
 echo
 
-# ---------------------------------------------------------------------------
-# DoD 5 — subpath rule: worktree change-boxes create successfully;
-# /tmp + sibling paths still blocked.
-# ---------------------------------------------------------------------------
-echo "--- DoD 5: nested-box-creation project-path subpath rule ---"
+# Materialize a purpose-built minimal .claude (what the orchestration/agent-def
+# layer would produce). NO credentials in it. $1 = target dir.
+materialize_claude() {
+  local src="$1"
+  mkdir -p "$src/skills/canary-provisioned" "$src/plugins/canary-plugin"
+  echo "# provisioned canary skill" > "$src/skills/canary-provisioned/SKILL.md"
+  echo '{"name":"canary-plugin"}' > "$src/plugins/canary-plugin/plugin.json"
+  echo '{"hasCompletedOnboarding":true}' > "$src/settings.json"
+  echo "# Implementer role CLAUDE.md (materialized, not the host global)" > "$src/CLAUDE.md"
+}
 
-BRANCH5="m2-live-smoke-5-$$"
-if cb worktree create "$BRANCH5" >/tmp/m2-wt-create-5.log 2>&1; then
-  CLEANUP_BRANCHES+=("$BRANCH5")
-  pushd ".worktrees/$BRANCH5" >/dev/null || exit 1
-  # cb run creates+provisions the sibling box, then attempts an interactive
-  # `docker exec -it ... claude`, which fails fast with no real TTY here —
-  # that failure is expected/irrelevant; only container creation matters.
-  cb run </dev/null >/tmp/m2-run-5.log 2>&1 || true
-  SIBLING_NAME=$(DOCKER_HOST="$PROXY" docker ps -a --filter "label=claudebox.worktree=$BRANCH5" --format '{{.Names}}' | head -1)
-  if [ -n "$SIBLING_NAME" ]; then
-    pass 5a "worktree subpath box '$SIBLING_NAME' created (previously 403'd on the exact-match rule) — see /tmp/m2-run-5.log"
-  else
-    fail 5a "no sibling container found for worktree $BRANCH5 — see /tmp/m2-run-5.log"
+# Create a worktree via `git worktree add` (NOT `cb worktree create`, which
+# auto-runs cb run against the wrong config) and register it for cleanup.
+# $1 = branch. On success sets the global WT_RESULT to the worktree dir and
+# returns 0; returns non-zero on failure. NOTE: must NOT be called via $(...)
+# command substitution — the CLEANUP_WORKTREES registration must land in the
+# parent shell, not a subshell.
+make_worktree() {
+  local b="$1"
+  if git worktree add -b "$b" "$PROJECT/.worktrees/$b" >"/tmp/m2-wt-$b.log" 2>&1; then
+    CLEANUP_WORKTREES+=("$b")
+    WT_RESULT="$PROJECT/.worktrees/$b"
+    return 0
   fi
-  popd >/dev/null
-else
-  fail 5a "cb worktree create failed — see /tmp/m2-wt-create-5.log"
-fi
+  return 1
+}
 
-# Forged project-path outside the project (/tmp, sibling repo) — must be
-# REJECTED. A minimal `docker create` (labels only, no bind mounts) is
-# enough to exercise decideNestedBindMounts rule 1 directly against the
-# live proxy.
-declare -a CASES=(
-  "tmp:/tmp/nested-smoke"
-  "sibling:${PROJECT}-evil"
-)
-for CASE in "${CASES[@]}"; do
-  CASE_NAME="${CASE%%:*}"; PATHVAL="${CASE#*:}"
-  OUT=$(DOCKER_HOST="$PROXY" docker create \
-    --label "claudebox.managed=true" \
-    --label "claudebox.project-path=$PATHVAL" \
-    claudebox-agent:latest 2>&1)
-  RC=$?
-  if [ $RC -ne 0 ]; then
-    pass "5-$CASE_NAME" "forged project-path '$PATHVAL' rejected: $OUT"
-  else
-    fail "5-$CASE_NAME" "forged project-path '$PATHVAL' was ACCEPTED (container $OUT) — should have been blocked"
-    DOCKER_HOST="$PROXY" docker rm -f "$OUT" >/dev/null 2>&1
-  fi
-done
-echo
+# Launch a box in a prepared worktree and echo its container name.
+# $1 = worktree dir, $2 = branch, $3 = run-log path.
+launch_box() {
+  local wtdir="$1" b="$2" runlog="$3"
+  ( cd "$wtdir" && cb run </dev/null >"$runlog" 2>&1 ) || true
+  DOCKER_HOST="$PROXY" docker ps -a --filter "label=claudebox.worktree=$b" --format '{{.Names}}' | head -1
+}
 
 # ---------------------------------------------------------------------------
 # DoD 1/2 — claude_dir_source: box sees ONLY the materialized skills/plugins;
 # host operator scope (global CLAUDE.md, commands/, agents/) is ABSENT; and
 # .credentials.json is injected into the box but never into the worktree source.
-# Uses a scratch worktree with its OWN, untracked .claudebox/config.yaml (found
-# first by cb's upward config walk, so it does NOT touch the project's real
-# committed config).
 # ---------------------------------------------------------------------------
 echo "--- DoD 1/2: claude_dir_source isolation + credential injection ---"
 
 plant_host_decoys
 
-BRANCH12="m2-live-smoke-12-$$"
-if cb worktree create "$BRANCH12" >/tmp/m2-wt-create-12.log 2>&1; then
-  CLEANUP_BRANCHES+=("$BRANCH12")
-  WTDIR="$PROJECT/.worktrees/$BRANCH12"
-  pushd "$WTDIR" >/dev/null || exit 1
-
-  # Materialize a purpose-built minimal .claude under the worktree (what the
-  # orchestration/agent-def layer would produce). NO credentials in it.
-  SRC="$WTDIR/.agent-claude"
-  mkdir -p "$SRC/skills/canary-provisioned" "$SRC/plugins/canary-plugin"
-  echo "# provisioned canary skill" > "$SRC/skills/canary-provisioned/SKILL.md"
-  echo '{"name":"canary-plugin"}' > "$SRC/plugins/canary-plugin/plugin.json"
-  echo '{"hasCompletedOnboarding":true}' > "$SRC/settings.json"
-  echo "# Implementer role CLAUDE.md (materialized, not the host global)" > "$SRC/CLAUDE.md"
-
-  mkdir -p "$WTDIR/.claudebox"
-  cat > "$WTDIR/.claudebox/config.yaml" <<EOF
+B12="m2-live-smoke-12-$$"
+if make_worktree "$B12"; then
+  WT12="$WT_RESULT"
+  SRC="$WT12/.agent-claude"
+  materialize_claude "$SRC"
+  mkdir -p "$WT12/.claudebox"
+  cat > "$WT12/.claudebox/config.yaml" <<EOF
 security:
   allow_nested_box_creation: true
 provisioning:
   claude_dir_source: $SRC
 EOF
 
-  cb run </dev/null >/tmp/m2-run-12.log 2>&1 || true
-  BOXNAME=$(DOCKER_HOST="$PROXY" docker ps -a --filter "label=claudebox.worktree=$BRANCH12" --format '{{.Names}}' | head -1)
-
-  if [ -n "$BOXNAME" ]; then
-    dexec() { DOCKER_HOST="$PROXY" docker exec "$BOXNAME" "$@" 2>&1; }
+  BOX=$(launch_box "$WT12" "$B12" /tmp/m2-run-12.log)
+  if [ -n "$BOX" ]; then
+    dexec() { DOCKER_HOST="$PROXY" docker exec "$BOX" "$@" 2>&1; }
 
     # DoD 1a — skills = ONLY the materialized canary.
     BOX_SKILLS=$(dexec ls /home/agent/.claude/skills)
@@ -229,41 +209,38 @@ EOF
       fail 2b "credentials LEAKED into the worktree source dir: $SRC/.credentials.json exists"
     fi
   else
-    fail 1a "no sibling container found for worktree $BRANCH12 — see /tmp/m2-run-12.log"
-    fail 2a "no sibling container found for worktree $BRANCH12 — see /tmp/m2-run-12.log"
+    fail 1a "no sibling container found for worktree $B12 — see /tmp/m2-run-12.log"
+    fail 2a "no sibling container found for worktree $B12 — see /tmp/m2-run-12.log"
   fi
-  popd >/dev/null
 else
-  fail 1a "cb worktree create failed — see /tmp/m2-wt-create-12.log"
-  fail 2a "cb worktree create failed — see /tmp/m2-wt-create-12.log"
+  fail 1a "git worktree add failed — see /tmp/m2-wt-$B12.log"
 fi
 echo
 
 # ---------------------------------------------------------------------------
 # DoD 3 — read-only rider: a declared path rejects writes from inside the box.
+# Also claude_dir_source (so no host bind); adds readonly_paths.
 # ---------------------------------------------------------------------------
 echo "--- DoD 3: read-only spec/tasks/test-path rider ---"
 
-BRANCH3="m2-live-smoke-3-$$"
-if cb worktree create "$BRANCH3" >/tmp/m2-wt-create-3.log 2>&1; then
-  CLEANUP_BRANCHES+=("$BRANCH3")
-  WTDIR="$PROJECT/.worktrees/$BRANCH3"
-  pushd "$WTDIR" >/dev/null || exit 1
-
-  echo "test spec" > "$WTDIR/spec.md"
-  mkdir -p "$WTDIR/.claudebox"
-  cat > "$WTDIR/.claudebox/config.yaml" <<EOF
+B3="m2-live-smoke-3-$$"
+if make_worktree "$B3"; then
+  WT3="$WT_RESULT"
+  SRC3="$WT3/.agent-claude"
+  materialize_claude "$SRC3"
+  echo "test spec" > "$WT3/spec.md"
+  mkdir -p "$WT3/.claudebox"
+  cat > "$WT3/.claudebox/config.yaml" <<EOF
 security:
   allow_nested_box_creation: true
 provisioning:
+  claude_dir_source: $SRC3
   readonly_paths: [spec.md]
 EOF
 
-  cb run </dev/null >/tmp/m2-run-3.log 2>&1 || true
-  BOXNAME=$(DOCKER_HOST="$PROXY" docker ps -a --filter "label=claudebox.worktree=$BRANCH3" --format '{{.Names}}' | head -1)
-
-  if [ -n "$BOXNAME" ]; then
-    WRITE_OUT=$(DOCKER_HOST="$PROXY" docker exec "$BOXNAME" sh -c "echo tampered >> $WTDIR/spec.md" 2>&1)
+  BOX3=$(launch_box "$WT3" "$B3" /tmp/m2-run-3.log)
+  if [ -n "$BOX3" ]; then
+    WRITE_OUT=$(DOCKER_HOST="$PROXY" docker exec "$BOX3" sh -c "echo tampered >> $WT3/spec.md" 2>&1)
     WRITE_RC=$?
     if [ $WRITE_RC -ne 0 ] && echo "$WRITE_OUT" | grep -qi "read-only"; then
       pass 3 "write to declared read-only spec.md failed as expected: $WRITE_OUT"
@@ -271,12 +248,66 @@ EOF
       fail 3 "write to declared read-only spec.md did NOT fail (rc=$WRITE_RC): $WRITE_OUT"
     fi
   else
-    fail 3 "no sibling container found for worktree $BRANCH3 — see /tmp/m2-run-3.log"
+    fail 3 "no sibling container found for worktree $B3 — see /tmp/m2-run-3.log"
   fi
-  popd >/dev/null
 else
-  fail 3 "cb worktree create failed — see /tmp/m2-wt-create-3.log"
+  fail 3 "git worktree add failed — see /tmp/m2-wt-$B3.log"
 fi
+echo
+
+# ---------------------------------------------------------------------------
+# DoD 5 — subpath rule: a worktree change-box (project-path label is a SUBPATH
+# of the requester's project) creates successfully; /tmp + sibling paths still
+# blocked. The positive box also uses claude_dir_source (no host bind) — so
+# reaching a successfully-created box also exercises Fix 1 (the CapAdd/
+# SecurityOpt hostconfig relaxation) and the bind-mount subpath rule together.
+# ---------------------------------------------------------------------------
+echo "--- DoD 5: nested-box-creation project-path subpath rule ---"
+
+B5="m2-live-smoke-5-$$"
+if make_worktree "$B5"; then
+  WT5="$WT_RESULT"
+  SRC5="$WT5/.agent-claude"
+  materialize_claude "$SRC5"
+  mkdir -p "$WT5/.claudebox"
+  cat > "$WT5/.claudebox/config.yaml" <<EOF
+security:
+  allow_nested_box_creation: true
+provisioning:
+  claude_dir_source: $SRC5
+EOF
+
+  BOX5=$(launch_box "$WT5" "$B5" /tmp/m2-run-5.log)
+  if [ -n "$BOX5" ]; then
+    pass 5a "worktree subpath box '$BOX5' created (project-path label is a subpath; previously 403'd on the exact-match rule) — see /tmp/m2-run-5.log"
+  else
+    fail 5a "no sibling container found for worktree $B5 — see /tmp/m2-run-5.log"
+  fi
+else
+  fail 5a "git worktree add failed — see /tmp/m2-wt-$B5.log"
+fi
+
+# Forged project-path outside the project (/tmp, sibling repo) — must be
+# REJECTED. A minimal `docker create` (labels only, no bind mounts) is enough
+# to exercise decideNestedBindMounts rule 1 directly against the live proxy.
+declare -a CASES=(
+  "tmp:/tmp/nested-smoke"
+  "sibling:${PROJECT}-evil"
+)
+for CASE in "${CASES[@]}"; do
+  CASE_NAME="${CASE%%:*}"; PATHVAL="${CASE#*:}"
+  OUT=$(DOCKER_HOST="$PROXY" docker create \
+    --label "claudebox.managed=true" \
+    --label "claudebox.project-path=$PATHVAL" \
+    claudebox-agent:latest 2>&1)
+  RC=$?
+  if [ $RC -ne 0 ]; then
+    pass "5-$CASE_NAME" "forged project-path '$PATHVAL' rejected: $OUT"
+  else
+    fail "5-$CASE_NAME" "forged project-path '$PATHVAL' was ACCEPTED (container $OUT) — should have been blocked"
+    DOCKER_HOST="$PROXY" docker rm -f "$OUT" >/dev/null 2>&1
+  fi
+done
 echo
 
 echo "== Summary: $([ "$FAILED" = 1 ] && echo 'SOME CHECKS FAILED' || echo 'ALL CHECKS PASSED (DoD 1,2,3,5 live-proven; DoD 4 is the Go regression suite)') =="

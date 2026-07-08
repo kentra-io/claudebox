@@ -129,15 +129,15 @@ type Provisioner interface {
 6 Go files + Dockerfile, fork of wollomatic/socket-proxy. Has its own `go.mod` to exclude from parent module (files are copied into Docker build, not compiled locally).
 
 Custom flags beyond the upstream fork:
-- `-blockunsafe`: rejects dangerous HostConfig fields (Privileged, CapAdd, host PID/network/IPC modes, etc.)
+- `-blockunsafe`: rejects dangerous HostConfig fields (Privileged, CapAdd, host PID/network/IPC modes, etc.). Under `-allownestedbox`, `CapAdd`/`SecurityOpt` are relaxed to a requester-subset check (see "Nested box creation"); all other unsafe fields stay hard-blocked.
 - `-rewritecontainernames`: rewrites container names in requests so agents use their `COMPOSE_PROJECT_NAME` prefix (caches per IP, 10s TTL)
 - `-worktreevisibility`: filters `docker ps` responses to show only containers in the same worktree
 - `-droppublishports`: strips port bindings from `docker run` requests (exception: `claudebox.allow-port-publish=true` label)
 - `-allownestedbox`: opt-in, non-escalating relaxation of `checkBindMounts` so an already-running managed container can create sibling boxes — see "Nested box creation" below. Default off; passed by `EnsureSocketProxy` (`internal/docker/proxy.go`) only when the (re)creating project's config has `security.allow_nested_box_creation: true`.
 
 Proxy source files:
-- **bindmounts.go**: validates bind mount sources against requesting container's `claudebox.project-path`; also implements the `-allownestedbox` relaxation (`decideNestedBindMounts`, `lookupRequesterInfo`)
-- **hostconfig.go**: blocks dangerous HostConfig fields
+- **bindmounts.go**: validates bind mount sources against requesting container's `claudebox.project-path`; also implements the `-allownestedbox` relaxation (`decideNestedBindMounts`, `lookupRequesterInfo`, `lookupRequesterHostConfig`, `inspectContainer`)
+- **hostconfig.go**: blocks dangerous HostConfig fields (`decideUnsafeStrict`); under `-allownestedbox`, relaxes `CapAdd`/`SecurityOpt` to a requester-subset check (`decideNestedHostConfig`)
 - **portbindings.go**: strips port bindings
 - **containernames.go**: prefixes names with requester's compose prefix
 - **visibility.go**: worktree-scoped isolation
@@ -155,7 +155,13 @@ Setting `security.allow_nested_box_creation: true` in a project's config threads
 - A bind mount source outside the requester's project is allowed **iff** it is a subpath of one of the requester's **own** existing mount sources (fetched from `GET /containers/json`'s per-container `Mounts` array via `lookupRequesterInfo`). A sibling can only ever be handed a host path the requester already had — no new host path is ever exposed.
 - `claudebox.worktree` / `claudebox.compose-prefix` / `claudebox.managed` are deliberately **not** pinned to the requester's values (a legit sibling for a different worktree has a different worktree label → different deterministic compose-prefix). They remain forgeable, but only *within the same project* (project-path is pinned) — a within-project isolation nuance (e.g. worktree-visibility scoping), not a host escape or cross-project break.
 
-When the flag is off (the default), `checkBindMounts` runs the original, unconditional strict branch — unchanged.
+The same `-allownestedbox` flag also relaxes the `-blockunsafe` HostConfig check (`hostconfig.go` `checkUnsafeRestrictions` → `decideNestedHostConfig`), because cb hardens **every** box with `--cap-drop=ALL --cap-add=NET_RAW --security-opt=no-new-privileges` (`container.go`), which the unconditional strict block would 403 on nested creation. The relaxation is the same non-escalation shape — **a sibling can never exceed the requester**:
+- `CapAdd` is allowed **iff every requested capability is in the requester's OWN `CapAdd` set** (subset; cap names normalized so `NET_RAW`/`CAP_NET_RAW`/lowercase compare equal). A sibling asking for a capability the requester lacks (e.g. `SYS_ADMIN`) is rejected.
+- `SecurityOpt` is allowed **iff every requested option is in the requester's OWN `SecurityOpt` set** (case-insensitive subset).
+- **Everything else stays unconditionally blocked even under the flag**: `Privileged`, host `PidMode`/`NetworkMode`/`IpcMode`/`UTSMode`/`UsernsMode`/`CgroupnsMode`, `Devices`, `DeviceCgroupRules`. The requester never holds these and they are never "hardening".
+- The requester's own `CapAdd`/`SecurityOpt` come from a **full** `GET /containers/<id>/json` inspect (`lookupRequesterHostConfig` → `inspectContainer`), not the `/containers/json` list used for Mounts (which omits them), keyed by client IP the same way. `decideNestedHostConfig` is a pure function (tested in `hostconfig_test.go`).
+
+When the flag is off (the default), both `checkBindMounts` and `checkUnsafeRestrictions` run their original, unconditional strict branches (`decideUnsafeStrict` for the latter) — byte-identical, unchanged.
 
 This is a **proxy-wide, host-wide singleton** setting: there is one shared socket proxy, so enabling the flag relaxes the check for every box sharing it, and it only takes effect the next time `EnsureSocketProxy` (re)creates the proxy (whichever project's `cb run` triggers that). A later `cb run` from a *non*-opted-in project can recreate the proxy **without** the flag. To activate:
 1. Set the flag in `.claudebox/config.yaml`.

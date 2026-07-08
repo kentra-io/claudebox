@@ -43,7 +43,7 @@ func handleHTTPRequest(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// check unsafe HostConfig restrictions (Claudebox addition)
-	if err := checkUnsafeRestrictions(blockUnsafe, r); err != nil {
+	if err := checkUnsafeRestrictions(blockUnsafe, allowNestedBox, r); err != nil {
 		communicateBlockedRequest(w, r, "unsafe hostconfig: "+err.Error(), http.StatusForbidden)
 		return
 	}
