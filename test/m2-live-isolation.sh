@@ -87,8 +87,10 @@ cleanup() {
   cd "$PROJECT" 2>/dev/null || return
   for b in "${CLEANUP_WORKTREES[@]}"; do
     # Destroy the box (through the proxy), then remove the worktree + branch.
+    # Key off claudebox.project-path (= the worktree dir), not claudebox.worktree
+    # (which cb labels "main" for git-worktree-add worktrees — see launch_box).
     local box
-    box=$(DOCKER_HOST="$PROXY" docker ps -a --filter "label=claudebox.worktree=$b" --format '{{.Names}}' 2>/dev/null | head -1)
+    box=$(DOCKER_HOST="$PROXY" docker ps -a --filter "label=claudebox.project-path=$PROJECT/.worktrees/$b" --format '{{.Names}}' 2>/dev/null | head -1)
     [ -n "$box" ] && DOCKER_HOST="$PROXY" docker rm -f "$box" >/dev/null 2>&1
     git worktree remove --force "$PROJECT/.worktrees/$b" >/dev/null 2>&1
     git branch -D "$b" >/dev/null 2>&1
@@ -132,10 +134,16 @@ make_worktree() {
 
 # Launch a box in a prepared worktree and echo its container name.
 # $1 = worktree dir, $2 = branch, $3 = run-log path.
+#
+# Look the box up by its claudebox.project-path label, which equals the
+# worktree's absolute dir ($wtdir, 1:1 host↔box) — NOT claudebox.worktree:
+# cb currently labels claudebox.worktree=main for `git worktree add -b`-created
+# worktrees (a separate pre-existing quirk, out of M2 scope), so filtering on
+# the branch name returns empty. The project-path key sidesteps it.
 launch_box() {
   local wtdir="$1" b="$2" runlog="$3"
   ( cd "$wtdir" && cb run </dev/null >"$runlog" 2>&1 ) || true
-  DOCKER_HOST="$PROXY" docker ps -a --filter "label=claudebox.worktree=$b" --format '{{.Names}}' | head -1
+  DOCKER_HOST="$PROXY" docker ps -a --filter "label=claudebox.project-path=$wtdir" --format '{{.Names}}' | head -1
 }
 
 # ---------------------------------------------------------------------------
@@ -287,13 +295,31 @@ else
   fail 5a "git worktree add failed — see /tmp/m2-wt-$B5.log"
 fi
 
-# Forged project-path outside the project (/tmp, sibling repo) — must be
-# REJECTED. A minimal `docker create` (labels only, no bind mounts) is enough
-# to exercise decideNestedBindMounts rule 1 directly against the live proxy.
-declare -a CASES=(
-  "tmp:/tmp/nested-smoke"
-  "sibling:${PROJECT}-evil"
-)
+# Forged project-path outside the requester's project — must be REJECTED. A
+# minimal `docker create` (labels only, no bind mounts) exercises
+# decideNestedBindMounts rule 1 directly against the live proxy.
+#
+# The sibling decoy must be a true sibling of the REQUESTER's OWN project-path,
+# not of $PROJECT: cb is launched rooted at the harness (claudebox is a
+# submodule), so the requester's project-path is the harness ROOT
+# (e.g. /Users/jony/code/kentra/harness), and $PROJECT (the claudebox dir) is a
+# CHILD of it. Forging "${PROJECT}-evil" (= .../harness/claudebox-evil) would be
+# a legitimate child of the requester's project → correctly ACCEPTED, a false
+# failure. Derive the requester's real project-path at runtime and forge a
+# sibling of THAT (crosses the separator boundary → must be BLOCKED).
+REQ=$(DOCKER_HOST="$PROXY" docker inspect "${CLAUDEBOX_CONTAINER_NAME:-}" \
+  --format '{{index .Config.Labels "claudebox.project-path"}}' 2>/dev/null)
+
+declare -a CASES=("tmp:/tmp/nested-smoke")
+if [ -z "$REQ" ]; then
+  fail 5-req "could not derive the requester's own claudebox.project-path (CLAUDEBOX_CONTAINER_NAME='${CLAUDEBOX_CONTAINER_NAME:-<unset>}') — run this from inside a claudebox box; skipping the sibling-forge case"
+else
+  echo "requester project-path: $REQ"
+  # e.g. /Users/jony/code/kentra/harness-evil — separator-boundary prefix
+  # attack on the requester's OWN project, must be BLOCKED.
+  CASES+=("sibling:${REQ}-evil")
+fi
+
 for CASE in "${CASES[@]}"; do
   CASE_NAME="${CASE%%:*}"; PATHVAL="${CASE#*:}"
   OUT=$(DOCKER_HOST="$PROXY" docker create \
