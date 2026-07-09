@@ -91,7 +91,7 @@ func TestClaudeAuthenticated(t *testing.T) {
 	}
 
 	var status struct {
-		LoggedIn bool   `json:"loggedIn"`
+		LoggedIn   bool   `json:"loggedIn"`
 		AuthMethod string `json:"authMethod"`
 	}
 	if err := json.Unmarshal([]byte(out), &status); err != nil {
