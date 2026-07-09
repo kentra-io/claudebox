@@ -14,7 +14,7 @@ Claudebox creates isolated containers per project (and per git worktree), with a
 
 ```bash
 # Clone the repo
-git clone https://github.com/swarmhq/claudebox.git
+git clone https://github.com/kentra-io/claudebox.git
 cd claudebox
 
 # Build and install to $GOPATH/bin

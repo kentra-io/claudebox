@@ -300,10 +300,10 @@ fi
 # decideNestedBindMounts rule 1 directly against the live proxy.
 #
 # The sibling decoy must be a true sibling of the REQUESTER's OWN project-path,
-# not of $PROJECT: cb is launched rooted at the harness (claudebox is a
-# submodule), so the requester's project-path is the harness ROOT
-# (e.g. /Users/jony/code/kentra/harness), and $PROJECT (the claudebox dir) is a
-# CHILD of it. Forging "${PROJECT}-evil" (= .../harness/claudebox-evil) would be
+# not of $PROJECT: cb is launched rooted at the parent (claudebox is a
+# submodule), so the requester's project-path is the parent ROOT
+# (e.g. /Users/alice/code/parent), and $PROJECT (the claudebox dir) is a
+# CHILD of it. Forging "${PROJECT}-evil" (= .../parent/claudebox-evil) would be
 # a legitimate child of the requester's project → correctly ACCEPTED, a false
 # failure. Derive the requester's real project-path at runtime and forge a
 # sibling of THAT (crosses the separator boundary → must be BLOCKED).
@@ -315,7 +315,7 @@ if [ -z "$REQ" ]; then
   fail 5-req "could not derive the requester's own claudebox.project-path (CLAUDEBOX_CONTAINER_NAME='${CLAUDEBOX_CONTAINER_NAME:-<unset>}') — run this from inside a claudebox box; skipping the sibling-forge case"
 else
   echo "requester project-path: $REQ"
-  # e.g. /Users/jony/code/kentra/harness-evil — separator-boundary prefix
+  # e.g. /Users/alice/code/parent-evil — separator-boundary prefix
   # attack on the requester's OWN project, must be BLOCKED.
   CASES+=("sibling:${REQ}-evil")
 fi

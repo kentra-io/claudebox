@@ -48,10 +48,19 @@ func handleHTTPRequest(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// strip host port bindings to prevent port collisions between parallel agents
+	// reject host-bind-backed named volumes (they bypass bind-mount enforcement)
+	if err := checkVolumeCreate(r); err != nil {
+		communicateBlockedRequest(w, r, "volume restriction: "+err.Error(), http.StatusForbidden)
+		return
+	}
+
+	// strip host port bindings to prevent port collisions between parallel
+	// agents and to stop a box without the allow-port-publish label from
+	// binding host ports. Blocking (not forward-as-is) on error: a body we
+	// cannot parse to strip could smuggle host port bindings through.
 	if err := stripPortBindings(dropPublishPorts, r); err != nil {
-		slog.Warn("failed to strip port bindings", "error", err)
-		// Non-fatal: forward request as-is
+		communicateBlockedRequest(w, r, "port binding strip: "+err.Error(), http.StatusForbidden)
+		return
 	}
 
 	// rewrite container names to prevent collisions between parallel agents

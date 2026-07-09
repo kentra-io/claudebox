@@ -263,11 +263,11 @@ func TestRunCommandClaudeDirSource(t *testing.T) {
 // $HOME/.claude/.credentials.json with no docker inspect round-trip.
 func TestResolveCredentialsSource(t *testing.T) {
 	const selfMounts = `[
-		{"Type":"bind","Source":"/Users/jony/code/kentra/harness","Destination":"/Users/jony/code/kentra/harness","RW":true},
-		{"Type":"bind","Source":"/Users/jony/.claude","Destination":"/Users/jony/.claude","RW":true}
+		{"Type":"bind","Source":"/Users/alice/code/parent","Destination":"/Users/alice/code/parent","RW":true},
+		{"Type":"bind","Source":"/Users/alice/.claude","Destination":"/Users/alice/.claude","RW":true}
 	]`
 	const noClaudeMounts = `[
-		{"Type":"bind","Source":"/Users/jony/code/kentra/harness","Destination":"/Users/jony/code/kentra/harness","RW":true}
+		{"Type":"bind","Source":"/Users/alice/code/parent","Destination":"/Users/alice/code/parent","RW":true}
 	]`
 	inBoxLookup := func(k string) string {
 		if k == "CLAUDEBOX_CONTAINER_NAME" {
@@ -283,8 +283,8 @@ func TestResolveCredentialsSource(t *testing.T) {
 			},
 		}
 		got := resolveCredentialsSource(mock, inBoxLookup)
-		if got != "/Users/jony/.claude/.credentials.json" {
-			t.Errorf("got %q, want /Users/jony/.claude/.credentials.json", got)
+		if got != "/Users/alice/.claude/.credentials.json" {
+			t.Errorf("got %q, want /Users/alice/.claude/.credentials.json", got)
 		}
 	})
 

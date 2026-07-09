@@ -1,0 +1,84 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  cb:
+    name: cb CLI (build, vet, test)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: go.sum
+
+      - name: gofmt
+        run: |
+          unformatted=$(gofmt -l $(git ls-files '*.go'))
+          if [ -n "$unformatted" ]; then
+            echo "The following files are not gofmt-clean:"
+            echo "$unformatted"
+            exit 1
+          fi
+
+      - name: go vet
+        run: go vet ./...
+
+      - name: build
+        run: go build -buildvcs=false -o cb .
+
+      - name: test
+        run: go test ./...
+
+  proxy:
+    name: socket proxy (overlay tests)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: proxy/go.mod
+
+      # The proxy patches are standalone .go files overlaid onto upstream
+      # wollomatic/socket-proxy at build time (see proxy/Dockerfile); they are
+      # not compiled as part of any local module. Their tests can only run once
+      # overlaid onto a clone of upstream at the SAME pinned commit the image
+      # uses. We parse that commit straight from the Dockerfile so CI and the
+      # image can never drift.
+      - name: Extract pinned upstream commit
+        id: pin
+        run: |
+          commit=$(grep -oP 'SOCKET_PROXY_COMMIT=\K[0-9a-f]{40}' proxy/Dockerfile)
+          if [ -z "$commit" ]; then echo "could not parse SOCKET_PROXY_COMMIT"; exit 1; fi
+          echo "commit=$commit" >> "$GITHUB_OUTPUT"
+
+      - name: Clone upstream at pinned commit
+        run: |
+          mkdir -p "$RUNNER_TEMP/socket-proxy"
+          cd "$RUNNER_TEMP/socket-proxy"
+          git init -q
+          git remote add origin https://github.com/wollomatic/socket-proxy.git
+          git fetch -q --depth 1 origin "${{ steps.pin.outputs.commit }}"
+          git checkout -q FETCH_HEAD
+
+      - name: Overlay claudebox patches and tests
+        run: |
+          dest="$RUNNER_TEMP/socket-proxy/cmd/socket-proxy"
+          cp proxy/hostconfig.go proxy/bindmounts.go proxy/portbindings.go \
+             proxy/containernames.go proxy/visibility.go proxy/handlehttprequest.go "$dest"/
+          cp proxy/hostconfig_test.go proxy/bindmounts_test.go proxy/visibility_test.go "$dest"/
+
+      - name: Build and test proxy
+        working-directory: ${{ runner.temp }}/socket-proxy
+        run: |
+          go build ./...
+          go test ./cmd/socket-proxy/

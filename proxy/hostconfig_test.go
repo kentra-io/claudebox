@@ -1,6 +1,11 @@
 package main
 
-import "testing"
+import (
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+)
 
 // These tests exercise decideNestedHostConfig, decideUnsafeStrict, and the
 // cap/securityOpt subset helpers — the pure, side-effect-free core of the
@@ -221,5 +226,165 @@ func TestSecurityOptInSet(t *testing.T) {
 		if got := securityOptInSet(tc.opt, set); got != tc.want {
 			t.Errorf("securityOptInSet(%q) = %v, want %v", tc.opt, got, tc.want)
 		}
+	}
+}
+
+// --- classifyContainerRequest: API-version prefix must be optional ---
+
+func TestClassifyContainerRequest(t *testing.T) {
+	cases := []struct {
+		path                   string
+		wantCreate, wantUpdate bool
+	}{
+		// Versioned (the historical happy path).
+		{"/v1.45/containers/create", true, false},
+		{"/v1.45/containers/abc123/update", false, true},
+		// Unversioned — the daemon accepts these and the allowlist regex
+		// permits them; the checks MUST classify them the same way (C2).
+		{"/containers/create", true, false},
+		{"/containers/abc123/update", false, true},
+		// Odd but still valid version spellings.
+		{"/v1.99/containers/create", true, false},
+		// Non-matching paths.
+		{"/v1.45/containers/json", false, false},
+		{"/v1.45/containers/abc123/start", false, false},
+		{"/v1.45/images/create", false, false},
+		{"/containers/abc123/json", false, false},
+		{"/_ping", false, false},
+		{"", false, false},
+	}
+	for _, tc := range cases {
+		gotCreate, gotUpdate := classifyContainerRequest(tc.path)
+		if gotCreate != tc.wantCreate || gotUpdate != tc.wantUpdate {
+			t.Errorf("classifyContainerRequest(%q) = (create=%v, update=%v), want (create=%v, update=%v)",
+				tc.path, gotCreate, gotUpdate, tc.wantCreate, tc.wantUpdate)
+		}
+	}
+}
+
+// --- strSlice: mirror the daemon's string-or-array StrSlice decoding ---
+
+func TestStrSliceUnmarshalJSON(t *testing.T) {
+	cases := []struct {
+		name string
+		json string
+		want []string
+	}{
+		{"array", `["NET_RAW","SYS_ADMIN"]`, []string{"NET_RAW", "SYS_ADMIN"}},
+		{"bare string", `"SYS_ADMIN"`, []string{"SYS_ADMIN"}},
+		{"null", `null`, nil},
+		{"empty array", `[]`, []string{}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var s strSlice
+			if err := s.UnmarshalJSON([]byte(tc.json)); err != nil {
+				t.Fatalf("UnmarshalJSON(%s) error: %v", tc.json, err)
+			}
+			if len(s) != len(tc.want) {
+				t.Fatalf("UnmarshalJSON(%s) = %v, want %v", tc.json, []string(s), tc.want)
+			}
+			for i := range tc.want {
+				if s[i] != tc.want[i] {
+					t.Fatalf("UnmarshalJSON(%s) = %v, want %v", tc.json, []string(s), tc.want)
+				}
+			}
+		})
+	}
+}
+
+func newCreateReq(path, body string) *http.Request {
+	return httptest.NewRequest(http.MethodPost, path, strings.NewReader(body))
+}
+
+// C2 regression: an UNVERSIONED create path must still hit the unsafe-field
+// block. Before the fix, len(pathParts) >= 4 was false for "/containers/create"
+// so checkUnsafeRestrictions returned nil (allow) and a Privileged container
+// sailed through.
+func TestCheckUnsafeRestrictions_UnversionedPathBlocksPrivileged(t *testing.T) {
+	req := newCreateReq("/containers/create", `{"HostConfig":{"Privileged":true}}`)
+	if err := checkUnsafeRestrictions(true, false, req); err == nil {
+		t.Fatal("expected unversioned /containers/create with Privileged:true to be blocked")
+	}
+}
+
+// C1 regression: CapAdd sent as a bare string (the daemon's StrSlice accepts it)
+// must be decoded and blocked, not fail-open past the []string mismatch.
+func TestCheckUnsafe_StringCapAddBlocked(t *testing.T) {
+	req := newCreateReq("/v1.45/containers/create", `{"HostConfig":{"CapAdd":"SYS_ADMIN"}}`)
+	if err := checkUnsafe(false, req); err == nil {
+		t.Fatal("expected bare-string CapAdd:\"SYS_ADMIN\" to be blocked")
+	}
+}
+
+// C1 regression: an unparseable create/update body must FAIL CLOSED (block),
+// not forward unchecked.
+func TestCheckUnsafe_FailClosedOnMalformedBody(t *testing.T) {
+	req := newCreateReq("/v1.45/containers/create", `{"HostConfig":{`)
+	if err := checkUnsafe(false, req); err == nil {
+		t.Fatal("expected unparseable body to be blocked (fail closed)")
+	}
+}
+
+// Guard against over-blocking: a well-formed create with no unsafe HostConfig
+// fields must still be allowed. Fail-closed only rejects UNPARSEABLE bodies, not
+// ordinary ones.
+func TestCheckUnsafe_CleanRequestAllowed(t *testing.T) {
+	req := newCreateReq("/v1.45/containers/create", `{"Image":"claudebox-agent:latest","HostConfig":{}}`)
+	if err := checkUnsafe(false, req); err != nil {
+		t.Fatalf("expected a clean create request to be allowed, got: %v", err)
+	}
+}
+
+// --- privileged exec block ---
+
+func TestIsExecCreatePath(t *testing.T) {
+	cases := map[string]bool{
+		"/v1.45/containers/abc123/exec": true,
+		"/containers/abc123/exec":       true, // unversioned
+		"/v1.45/containers/create":      false,
+		"/v1.45/containers/abc/json":    false,
+		"/v1.45/exec/abc/start":         false,
+		"/v1.45/containers/abc/update":  false,
+	}
+	for path, want := range cases {
+		if got := isExecCreatePath(path); got != want {
+			t.Errorf("isExecCreatePath(%q) = %v, want %v", path, got, want)
+		}
+	}
+}
+
+// Escalation regression: `docker exec --privileged` on a --cap-drop=ALL box
+// regains the full capability set (verified: CapEff 0x2000 → 0x1ffffffffff).
+// The exec-create body carries a top-level Privileged flag that the unsafe
+// check must reject.
+func TestCheckUnsafeRestrictions_PrivilegedExecBlocked(t *testing.T) {
+	req := newCreateReq("/v1.45/containers/abc123/exec", `{"Privileged":true,"Cmd":["sh"]}`)
+	if err := checkUnsafeRestrictions(true, false, req); err == nil {
+		t.Fatal("expected privileged exec to be blocked")
+	}
+	// Also via the unversioned path.
+	req2 := newCreateReq("/containers/abc123/exec", `{"Privileged":true}`)
+	if err := checkUnsafeRestrictions(true, false, req2); err == nil {
+		t.Fatal("expected privileged exec (unversioned path) to be blocked")
+	}
+	// And even under -allownestedbox (privileged exec is never hardening).
+	req3 := newCreateReq("/v1.45/containers/abc123/exec", `{"Privileged":true}`)
+	if err := checkUnsafeRestrictions(true, true, req3); err == nil {
+		t.Fatal("expected privileged exec to be blocked even under -allownestedbox")
+	}
+}
+
+func TestCheckUnsafeRestrictions_NonPrivilegedExecAllowed(t *testing.T) {
+	req := newCreateReq("/v1.45/containers/abc123/exec", `{"Cmd":["ls","-la"],"User":"agent"}`)
+	if err := checkUnsafeRestrictions(true, false, req); err != nil {
+		t.Fatalf("expected a normal (non-privileged) exec to be allowed, got: %v", err)
+	}
+}
+
+func TestCheckExecUnsafe_FailClosedOnMalformedBody(t *testing.T) {
+	req := newCreateReq("/v1.45/containers/abc123/exec", `{"Privileged":`)
+	if err := checkExecUnsafe(req); err == nil {
+		t.Fatal("expected unparseable exec body to be blocked (fail closed)")
 	}
 }

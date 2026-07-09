@@ -4,13 +4,13 @@ import (
 	"bytes"
 	"encoding/json"
 	"flag"
+	"fmt"
 	"io"
 	"log/slog"
 	"net"
 	"net/http"
 	"os"
 	"strconv"
-	"strings"
 )
 
 // dropPublishPorts is set via -droppublishports flag or SP_DROPPUBLISHPORTS env var.
@@ -47,10 +47,9 @@ func stripPortBindings(drop bool, r *http.Request) error {
 		return nil
 	}
 
-	pathParts := strings.Split(r.URL.Path, "/")
-	isCreate := len(pathParts) >= 4 && pathParts[len(pathParts)-2] == "containers" && pathParts[len(pathParts)-1] == "create"
-	isUpdate := len(pathParts) >= 5 && pathParts[len(pathParts)-3] == "containers" && pathParts[len(pathParts)-1] == "update"
-
+	// API-version prefix optional, so an unversioned "/containers/create"
+	// cannot slip past port-binding stripping.
+	isCreate, isUpdate := classifyContainerRequest(r.URL.Path)
 	if !isCreate && !isUpdate {
 		return nil
 	}
@@ -62,8 +61,11 @@ func stripPortBindings(drop bool, r *http.Request) error {
 
 	var parsed map[string]any
 	if err := json.Unmarshal(body, &parsed); err != nil {
-		slog.Debug("failed to parse container request for port binding strip", "error", err)
-		return nil // Don't fail if we can't parse
+		// Fail CLOSED: a body the proxy cannot parse might carry host port
+		// bindings it cannot strip. Reject rather than forward with ports
+		// intact (the pipeline treats this error as blocking).
+		slog.Warn("blocking unparseable container create/update body for port binding strip", "error", err)
+		return fmt.Errorf("unparseable container request body")
 	}
 
 	// Check if HostConfig.PortBindings exists

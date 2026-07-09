@@ -45,11 +45,151 @@ type bindMountCreateRequest struct {
 
 type bindMountHostConfig struct {
 	Binds []string `json:"Binds,omitempty"`
+	// Mounts is where the daemon actually places structured mounts from
+	// `docker run --mount type=bind,source=...` (verified against the daemon:
+	// such a request has HostConfig.Mounts set and HostConfig.Binds null). The
+	// top-level Mounts field below is NOT populated by a real create request, so
+	// without this field a `--mount` bind source escapes the project-path check.
+	Mounts []bindMountSpec `json:"Mounts,omitempty"`
+	// VolumesFrom inherits ALL mounts (including host binds) of another
+	// container — e.g. `--volumes-from claudebox-socket-proxy` hands the box the
+	// proxy's own Docker-socket bind, giving unproxied daemon access. Modeled so
+	// it can be rejected.
+	VolumesFrom []string `json:"VolumesFrom,omitempty"`
 }
 
 type bindMountSpec struct {
 	Type   string `json:"Type,omitempty"`
 	Source string `json:"Source,omitempty"`
+	// VolumeOptions.DriverConfig lets a create request define a bind-backed
+	// local volume INLINE (Type:"volume"), which collectBindSources skips as a
+	// named volume — the same host escape as a standalone bind-backed volume,
+	// but never touching /volumes/create. Modeled so it can be rejected.
+	VolumeOptions *bindVolumeOptions `json:"VolumeOptions,omitempty"`
+}
+
+type bindVolumeOptions struct {
+	DriverConfig *bindVolumeDriverConfig `json:"DriverConfig,omitempty"`
+}
+
+type bindVolumeDriverConfig struct {
+	Name    string            `json:"Name,omitempty"`
+	Options map[string]string `json:"Options,omitempty"`
+}
+
+// volumeCreateRequest is the subset of a POST /volumes/create body needed to
+// reject host-bind-backed "named" volumes.
+type volumeCreateRequest struct {
+	Driver     string            `json:"Driver,omitempty"`
+	DriverOpts map[string]string `json:"DriverOpts,omitempty"`
+}
+
+// isVolumeCreatePath reports whether the path is the volume-create endpoint
+// (POST /volumes/create), with the API-version prefix optional.
+func isVolumeCreatePath(path string) bool {
+	parts := strings.Split(strings.Trim(path, "/"), "/")
+	for i, p := range parts {
+		if p == "volumes" {
+			rest := parts[i+1:]
+			return len(rest) == 1 && rest[0] == "create"
+		}
+	}
+	return false
+}
+
+// checkVolumeCreate rejects creation of a local volume that bind-backs to a HOST
+// path via driver options (`type=none,o=bind,device=/host/path`, or NFS-style
+// `device=`). Such a volume is mounted by NAME (`-v vol:/dst`), so its Binds
+// source has no leading '/' and collectBindSources skips it as a "named volume"
+// — completely bypassing the bind-mount project-path enforcement. Verified
+// against the daemon: a `device=/` local volume exposes the entire host root.
+// Ordinary named volumes and tmpfs volumes set no `device`, so they are
+// unaffected. Fails CLOSED on an unparseable body.
+func checkVolumeCreate(r *http.Request) error {
+	if r.Method != http.MethodPost {
+		return nil
+	}
+	if !isVolumeCreatePath(r.URL.Path) {
+		return nil
+	}
+
+	body, err := readAndRestoreBody(r)
+	if err != nil {
+		return err
+	}
+
+	var req volumeCreateRequest
+	if err := json.Unmarshal(body, &req); err != nil {
+		slog.Warn("blocking unparseable volume create body", "error", err)
+		return fmt.Errorf("unparseable volume create body")
+	}
+
+	if bad, ok := hostBindDriverOpt(req.DriverOpts); ok {
+		return fmt.Errorf("volume driver_opts %q is not allowed — a host-bind-backed volume bypasses bind-mount enforcement", bad)
+	}
+	return nil
+}
+
+// hostBindDriverOpt reports whether a local-volume driver-options map bind-backs
+// the volume to a HOST path — the recipe (`type=none,o=bind,device=/path`, or an
+// NFS-style `device=`) that turns a "named"/anonymous volume into an arbitrary
+// host mount reachable by volume NAME (so it skips collectBindSources). Returns
+// the offending option for the error message. Shared by the standalone
+// /volumes/create path and the inline container-create path.
+func hostBindDriverOpt(opts map[string]string) (offending string, isBind bool) {
+	for k, v := range opts {
+		key := strings.ToLower(strings.TrimSpace(k))
+		val := strings.ToLower(strings.TrimSpace(v))
+		// `device` is the host-path pointer — the necessary component.
+		if key == "device" {
+			return "device", true
+		}
+		// Defense in depth: the bind indicators too.
+		if key == "o" && strings.Contains(val, "bind") {
+			return "o=bind", true
+		}
+		if key == "type" && val == "none" {
+			return "type=none", true
+		}
+	}
+	return "", false
+}
+
+// rejectDangerousMounts blocks two host-escape vectors in a container
+// create/update body that are NOT plain bind sources (so collectBindSources
+// misses them), regardless of -allownestedbox:
+//
+//  1. An INLINE bind-backed volume: a Type:"volume" mount whose
+//     VolumeOptions.DriverConfig.Options bind-backs to a host path. This is the
+//     same escape as a standalone bind-backed /volumes/create, but defined
+//     inline in the container-create request so checkVolumeCreate never sees it
+//     (verified against the daemon: device=/ exposes host root).
+//  2. HostConfig.VolumesFrom: inherits another container's mounts, e.g. the
+//     socket-proxy's own /var/run/docker.sock bind → unproxied daemon access
+//     (verified against the live proxy). Never a legitimate need for an agent
+//     box, so any non-empty VolumesFrom is rejected.
+func rejectDangerousMounts(req bindMountCreateRequest) error {
+	if req.HostConfig != nil && len(req.HostConfig.VolumesFrom) > 0 {
+		return fmt.Errorf("HostConfig.VolumesFrom is not allowed — it can inherit host mounts (e.g. the proxy's Docker socket)")
+	}
+
+	checkSpecs := func(specs []bindMountSpec) error {
+		for _, m := range specs {
+			if m.VolumeOptions == nil || m.VolumeOptions.DriverConfig == nil {
+				continue
+			}
+			if bad, ok := hostBindDriverOpt(m.VolumeOptions.DriverConfig.Options); ok {
+				return fmt.Errorf("inline volume driver option %q is not allowed — a host-bind-backed volume bypasses bind-mount enforcement", bad)
+			}
+		}
+		return nil
+	}
+	if req.HostConfig != nil {
+		if err := checkSpecs(req.HostConfig.Mounts); err != nil {
+			return err
+		}
+	}
+	return checkSpecs(req.Mounts)
 }
 
 // containerListEntry matches the relevant fields from GET /containers/json.
@@ -89,11 +229,10 @@ func checkBindMounts(allowNested bool, r *http.Request) error {
 		return nil
 	}
 
-	// Only check container create and update requests
-	pathParts := strings.Split(r.URL.Path, "/")
-	isCreate := len(pathParts) >= 4 && pathParts[len(pathParts)-2] == "containers" && pathParts[len(pathParts)-1] == "create"
-	isUpdate := len(pathParts) >= 5 && pathParts[len(pathParts)-3] == "containers" && pathParts[len(pathParts)-1] == "update"
-
+	// Only check container create and update requests (API-version prefix
+	// optional, so an unversioned "/containers/create" cannot slip past the
+	// bind-mount enforcement).
+	isCreate, isUpdate := classifyContainerRequest(r.URL.Path)
 	if !isCreate && !isUpdate {
 		return nil
 	}
@@ -105,8 +244,17 @@ func checkBindMounts(allowNested bool, r *http.Request) error {
 
 	var req bindMountCreateRequest
 	if err := json.Unmarshal(body, &req); err != nil {
-		slog.Debug("failed to parse container request for bind mount check", "error", err)
-		return nil // Don't block if we can't parse
+		// Fail CLOSED: an unparseable create/update body could carry bind
+		// mounts or claudebox.* labels the proxy cannot see. Reject rather
+		// than forward unchecked.
+		slog.Warn("blocking unparseable container create/update body for bind mount check", "error", err)
+		return fmt.Errorf("unparseable container request body")
+	}
+
+	// Reject inline bind-backed volumes and VolumesFrom before the strict/nested
+	// split — neither is ever legitimate, and both bypass collectBindSources.
+	if err := rejectDangerousMounts(req); err != nil {
+		return err
 	}
 
 	bindSources := collectBindSources(req)
@@ -177,9 +325,17 @@ func collectBindSources(req bindMountCreateRequest) []string {
 				bindSources = append(bindSources, src)
 			}
 		}
+		// From HostConfig.Mounts — where `docker run --mount type=bind` actually
+		// puts its source (the real create-request location; see the struct doc).
+		for _, m := range req.HostConfig.Mounts {
+			if strings.EqualFold(m.Type, "bind") && m.Source != "" {
+				bindSources = append(bindSources, m.Source)
+			}
+		}
 	}
 
-	// From top-level Mounts
+	// From top-level Mounts (defensive: not populated by a real create request,
+	// but kept so any client that sends it here is still enforced).
 	for _, m := range req.Mounts {
 		if strings.EqualFold(m.Type, "bind") && m.Source != "" {
 			bindSources = append(bindSources, m.Source)

@@ -227,8 +227,8 @@ func TestWorktreePruneGitRootFail(t *testing.T) {
 func TestWorktreePruneNoMerged(t *testing.T) {
 	mock := &docker.MockCommander{
 		Results: []docker.MockResult{
-			{Stdout: "/tmp/repo\n", ExitCode: 0}, // git rev-parse
-			{Stdout: "* main\n", ExitCode: 0},    // git branch --merged
+			{Stdout: "/tmp/repo\n", ExitCode: 0},                                              // git rev-parse
+			{Stdout: "* main\n", ExitCode: 0},                                                 // git branch --merged
 			{Stdout: "worktree /tmp/repo\nHEAD abc\nbranch refs/heads/main\n\n", ExitCode: 0}, // git worktree list --porcelain
 		},
 	}
@@ -244,11 +244,11 @@ func TestWorktreePruneMergedBranch(t *testing.T) {
 
 	mock := &docker.MockCommander{
 		Results: []docker.MockResult{
-			{Stdout: "/tmp/repo\n", ExitCode: 0},       // git rev-parse
+			{Stdout: "/tmp/repo\n", ExitCode: 0},         // git rev-parse
 			{Stdout: "* main\n  feature\n", ExitCode: 0}, // git branch --merged
-			{Stdout: porcelain, ExitCode: 0},            // git worktree list --porcelain
-			{ExitCode: 0},                               // git worktree remove
-			{ExitCode: 0},                               // git branch -d feature
+			{Stdout: porcelain, ExitCode: 0},             // git worktree list --porcelain
+			{ExitCode: 0},                                // git worktree remove
+			{ExitCode: 0},                                // git branch -d feature
 		},
 	}
 	exitCode := WorktreeCommand(mock, "prune", "")

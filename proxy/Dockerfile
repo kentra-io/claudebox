@@ -13,8 +13,12 @@ FROM golang:1-alpine AS build
 RUN apk add --no-cache git
 WORKDIR /src
 
-# Clone upstream at latest main — pin to a tag/commit for reproducible builds
-RUN git clone --depth 1 https://github.com/wollomatic/socket-proxy.git .
+# Clone upstream at a PINNED commit for reproducible builds and to prevent a
+# silently-changed (or compromised) upstream from altering the security-critical
+# proxy. Bump deliberately after reviewing the upstream diff.
+ARG SOCKET_PROXY_COMMIT=a23384d2cf4a89f5f6ce4d070a3f5c46545b67a0
+RUN git init -q && git remote add origin https://github.com/wollomatic/socket-proxy.git && \
+    git fetch -q --depth 1 origin "${SOCKET_PROXY_COMMIT}" && git checkout -q FETCH_HEAD
 
 # Overlay Claudebox additions: unsafe HostConfig blocking, bind mount enforcement,
 # port binding stripping, container name rewriting, worktree visibility, and modified request handler

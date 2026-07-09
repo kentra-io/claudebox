@@ -85,10 +85,10 @@ type MockCall struct {
 // When a call matches, its Result is returned. Times limits how many
 // times a matcher can fire (0 = unlimited).
 type MockMatcher struct {
-	Name   string     // command name (e.g., "docker")
-	ArgPat string     // substring match on strings.Join(args, " ")
-	Result MockResult
-	Times  int // max matches (0 = unlimited)
+	Name    string // command name (e.g., "docker")
+	ArgPat  string // substring match on strings.Join(args, " ")
+	Result  MockResult
+	Times   int // max matches (0 = unlimited)
 	matched int
 }
 

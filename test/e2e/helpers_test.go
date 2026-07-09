@@ -70,7 +70,7 @@ func TestMain(m *testing.M) {
 }
 
 // cb runs the claudebox CLI with the given arguments.
-// It sets CWD to the repo root (SwarmHQ) so the container name is deterministic.
+// It sets CWD to the repo root so the container name is deterministic.
 func cb(args ...string) (stdout, stderr string, exitCode int) {
 	repoRoot, err := filepath.Abs(filepath.Join("..", "..", ".."))
 	if err != nil {

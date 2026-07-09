@@ -9,11 +9,11 @@ import (
 
 func TestComputeHash(t *testing.T) {
 	// Verify SHA256 hash matches expected output
-	input := "/Users/jony/code/SwarmHQ:main"
+	input := "/Users/alice/code/project:main"
 	h := sha256.Sum256([]byte(input))
 	expected := fmt.Sprintf("%x", h)[:12]
 
-	got := computeHash("/Users/jony/code/SwarmHQ", "main")
+	got := computeHash("/Users/alice/code/project", "main")
 	if got != expected {
 		t.Fatalf("computeHash mismatch: got %q, want %q", got, expected)
 	}

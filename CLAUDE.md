@@ -129,21 +129,23 @@ type Provisioner interface {
 6 Go files + Dockerfile, fork of wollomatic/socket-proxy. Has its own `go.mod` to exclude from parent module (files are copied into Docker build, not compiled locally).
 
 Custom flags beyond the upstream fork:
-- `-blockunsafe`: rejects dangerous HostConfig fields (Privileged, CapAdd, host PID/network/IPC modes, etc.). Under `-allownestedbox`, `CapAdd`/`SecurityOpt` are relaxed to a requester-subset check (see "Nested box creation"); all other unsafe fields stay hard-blocked.
+- `-blockunsafe`: rejects dangerous HostConfig fields on container create/update (Privileged, CapAdd, host PID/network/IPC modes, etc.) **and rejects a privileged exec** (`POST /containers/{id}/exec` with `Privileged:true`, which would otherwise regain the full capability set on a `--cap-drop=ALL` box). Under `-allownestedbox`, `CapAdd`/`SecurityOpt` on create are relaxed to a requester-subset check (see "Nested box creation"); all other unsafe fields — and privileged exec — stay hard-blocked. Create/update/exec bodies that fail to parse are rejected (fail-closed), and `CapAdd` is decoded with a daemon-faithful string-or-array type.
 - `-rewritecontainernames`: rewrites container names in requests so agents use their `COMPOSE_PROJECT_NAME` prefix (caches per IP, 10s TTL)
-- `-worktreevisibility`: filters `docker ps` responses to show only containers in the same worktree
+- `-worktreevisibility`: filters `docker ps` responses (and gates container-targeted ops) so a box sees only containers in its own **project-path AND worktree**, plus label-less "system" containers. Scoping on project-path (not worktree alone) prevents cross-project leakage: two unrelated projects both run from their git root share `claudebox.worktree=main`, so a worktree-only check would make them mutually visible/exec-able on the shared proxy (`containerVisibleToRequester` in `visibility.go`).
 - `-droppublishports`: strips port bindings from `docker run` requests (exception: `claudebox.allow-port-publish=true` label)
 - `-allownestedbox`: opt-in, non-escalating relaxation of `checkBindMounts` so an already-running managed container can create sibling boxes — see "Nested box creation" below. Default off; passed by `EnsureSocketProxy` (`internal/docker/proxy.go`) only when the (re)creating project's config has `security.allow_nested_box_creation: true`.
 
 Proxy source files:
-- **bindmounts.go**: validates bind mount sources against requesting container's `claudebox.project-path`; also implements the `-allownestedbox` relaxation (`decideNestedBindMounts`, `lookupRequesterInfo`, `lookupRequesterHostConfig`, `inspectContainer`)
+- **bindmounts.go**: validates bind mount sources (`HostConfig.Binds` + `HostConfig.Mounts` structured `--mount` binds) against requesting container's `claudebox.project-path`; also implements the `-allownestedbox` relaxation (`decideNestedBindMounts`, `lookupRequesterInfo`, `lookupRequesterHostConfig`, `inspectContainer`). `rejectDangerousMounts` additionally blocks two host escapes that skip `collectBindSources`: an **inline bind-backed volume** (a `Type:"volume"` mount whose `VolumeOptions.DriverConfig.Options` bind-backs to a host path) and **`HostConfig.VolumesFrom`** (inherits another container's mounts — e.g. the proxy's own Docker socket → unproxied daemon access). `checkVolumeCreate` blocks the same bind-backed volume via the standalone `POST /volumes/create` endpoint. All three are rejected regardless of `-allownestedbox`.
 - **hostconfig.go**: blocks dangerous HostConfig fields (`decideUnsafeStrict`); under `-allownestedbox`, relaxes `CapAdd`/`SecurityOpt` to a requester-subset check (`decideNestedHostConfig`)
-- **portbindings.go**: strips port bindings
+- **portbindings.go**: strips host port bindings (blocking on unparseable bodies)
 - **containernames.go**: prefixes names with requester's compose prefix
-- **visibility.go**: worktree-scoped isolation
+- **visibility.go**: project- and worktree-scoped isolation (`containerVisibleToRequester`)
 - **handlehttprequest.go**: pipeline orchestration
 
-**Pipeline**: IP allowlist → method/path regex → checkBindMounts → checkUnsafeRestrictions → stripPortBindings → rewriteContainerNames → filterWorktreeVisibility → proxy
+**Container-path matching**: the three create/update checkers (`checkBindMounts`, `checkUnsafeRestrictions`, `stripPortBindings`) classify the request path via `classifyContainerRequest`, which treats the `/vX.Y/` API-version prefix as **optional**. The daemon serves unversioned paths (e.g. `POST /containers/create`) and the allowlist regex permits them, so anchoring a check on a fixed version-prefixed index would let an unversioned request bypass it. All three also **fail closed** (403) on a create/update body they cannot parse, and `hostconfig.go` decodes `CapAdd` with a daemon-faithful string-or-array type (`strSlice`) so a bare-string `CapAdd` can't smuggle a capability past a `[]string` mismatch.
+
+**Pipeline**: IP allowlist → method/path regex → checkBindMounts → checkUnsafeRestrictions → checkVolumeCreate → stripPortBindings → rewriteContainerNames → filterWorktreeVisibility → proxy. `stripPortBindings` errors are now **blocking** (a body that can't be parsed to strip host port bindings is rejected, not forwarded). `checkVolumeCreate` (bindmounts.go) rejects `POST /volumes/create` requests that bind-back a "named" volume to a host path via `driver_opts` (`device=`/`o=bind`/`type=none`) — such a volume is mounted by name, so its `Binds` source has no leading `/` and would otherwise skip `collectBindSources`' project-path enforcement, exposing arbitrary host paths (verified: `device=/` exposes host root).
 
 #### Nested box creation (`-allownestedbox`, `security.allow_nested_box_creation`)
 

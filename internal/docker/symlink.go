@@ -7,7 +7,7 @@ import (
 
 // HomeSymlinkProvisioner creates symlinks inside the container from
 // /home/agent/.claude (and optionally /home/agent/.agents) to the host-path
-// bind mounts (e.g., /Users/jony/.claude). This lets container-relative paths
+// bind mounts (e.g., /Users/alice/.claude). This lets container-relative paths
 // resolve while the actual mounts live at the host path so that absolute paths
 // in settings.json work without modification. The agent user owns /home/agent,
 // so no root privileges are required.
@@ -28,7 +28,7 @@ func (p *HomeSymlinkProvisioner) Provision(containerName string) error {
 	// A pre-existing real directory at the link path makes `ln -sfn` nest the
 	// link inside it (/home/agent/.claude/.claude) and exit 0, so remove the
 	// path first. This never touches the bind-mounted data, which lives at
-	// the host path (e.g. /Users/jony/.claude); removing a symlink argument
+	// the host path (e.g. /Users/alice/.claude); removing a symlink argument
 	// (no trailing slash) unlinks the symlink itself without recursing.
 	script := fmt.Sprintf(`mkdir -p %q && rm -rf /home/agent/.claude && ln -sfn %q /home/agent/.claude`, parentDir, filepath.Join(p.HostHome, ".claude"))
 	if p.HasAgents {

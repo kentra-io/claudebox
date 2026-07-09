@@ -19,7 +19,7 @@ type ContainerOpts struct {
 	Worktree       string
 	ComposePrefix  string
 	NetworkName    string
-	HostHome       string // host user home (e.g. /Users/jony); used for mount targets
+	HostHome       string // host user home (e.g. /Users/alice); used for mount targets
 	ClaudeDirMount string // host path to ~/.claude; if non-empty, bind-mounted at <HostHome>/.claude
 	AgentsDirMount string // host path to ~/.agents; if non-empty, bind-mounted at <HostHome>/.agents
 

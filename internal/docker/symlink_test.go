@@ -12,7 +12,7 @@ func TestHomeSymlinkProvisionerHappyPath(t *testing.T) {
 		},
 	}
 
-	p := &HomeSymlinkProvisioner{Cmd: mock, HostHome: "/Users/jony"}
+	p := &HomeSymlinkProvisioner{Cmd: mock, HostHome: "/Users/alice"}
 	if err := p.Provision("test-container"); err != nil {
 		t.Fatal(err)
 	}
@@ -23,7 +23,7 @@ func TestHomeSymlinkProvisionerHappyPath(t *testing.T) {
 	if !strings.Contains(args, "ln -sfn") {
 		t.Fatalf("should use ln -sfn: %s", args)
 	}
-	if !strings.Contains(args, "/Users/jony/.claude") {
+	if !strings.Contains(args, "/Users/alice/.claude") {
 		t.Fatalf("should reference host .claude path: %s", args)
 	}
 	if !strings.Contains(args, "/home/agent/.claude") {
@@ -41,7 +41,7 @@ func TestHomeSymlinkProvisionerWithAgents(t *testing.T) {
 		},
 	}
 
-	p := &HomeSymlinkProvisioner{Cmd: mock, HostHome: "/Users/jony", HasAgents: true}
+	p := &HomeSymlinkProvisioner{Cmd: mock, HostHome: "/Users/alice", HasAgents: true}
 	if err := p.Provision("test-container"); err != nil {
 		t.Fatal(err)
 	}
@@ -49,7 +49,7 @@ func TestHomeSymlinkProvisionerWithAgents(t *testing.T) {
 		t.Fatalf("expected 1 call, got %d", len(mock.Calls))
 	}
 	args := strings.Join(mock.Calls[0].Args, " ")
-	if !strings.Contains(args, "/Users/jony/.agents") {
+	if !strings.Contains(args, "/Users/alice/.agents") {
 		t.Fatalf("should reference host .agents path: %s", args)
 	}
 	if !strings.Contains(args, "/home/agent/.agents") {
@@ -68,7 +68,7 @@ func TestHomeSymlinkProvisionerRemovesPreexistingDir(t *testing.T) {
 		},
 	}
 
-	p := &HomeSymlinkProvisioner{Cmd: mock, HostHome: "/Users/jony", HasAgents: true}
+	p := &HomeSymlinkProvisioner{Cmd: mock, HostHome: "/Users/alice", HasAgents: true}
 	if err := p.Provision("test-container"); err != nil {
 		t.Fatal(err)
 	}
@@ -78,7 +78,7 @@ func TestHomeSymlinkProvisionerRemovesPreexistingDir(t *testing.T) {
 	args := strings.Join(mock.Calls[0].Args, " ")
 
 	rmClaude := strings.Index(args, "rm -rf /home/agent/.claude")
-	lnClaude := strings.Index(args, "ln -sfn \"/Users/jony/.claude\"")
+	lnClaude := strings.Index(args, "ln -sfn \"/Users/alice/.claude\"")
 	if rmClaude == -1 {
 		t.Fatalf("should remove pre-existing /home/agent/.claude before linking: %s", args)
 	}
@@ -87,7 +87,7 @@ func TestHomeSymlinkProvisionerRemovesPreexistingDir(t *testing.T) {
 	}
 
 	rmAgents := strings.Index(args, "rm -rf /home/agent/.agents")
-	lnAgents := strings.Index(args, "ln -sfn \"/Users/jony/.agents\"")
+	lnAgents := strings.Index(args, "ln -sfn \"/Users/alice/.agents\"")
 	if rmAgents == -1 {
 		t.Fatalf("should remove pre-existing /home/agent/.agents before linking: %s", args)
 	}
@@ -103,7 +103,7 @@ func TestHomeSymlinkProvisionerNoRemoveAgentsWhenDisabled(t *testing.T) {
 		},
 	}
 
-	p := &HomeSymlinkProvisioner{Cmd: mock, HostHome: "/Users/jony"}
+	p := &HomeSymlinkProvisioner{Cmd: mock, HostHome: "/Users/alice"}
 	if err := p.Provision("test-container"); err != nil {
 		t.Fatal(err)
 	}
@@ -144,7 +144,7 @@ func TestHomeSymlinkProvisionerFail(t *testing.T) {
 		},
 	}
 
-	p := &HomeSymlinkProvisioner{Cmd: mock, HostHome: "/Users/jony"}
+	p := &HomeSymlinkProvisioner{Cmd: mock, HostHome: "/Users/alice"}
 	err := p.Provision("test-container")
 	if err == nil {
 		t.Fatal("expected error")

@@ -201,7 +201,7 @@ func TestSedEscape(t *testing.T) {
 	tests := []struct {
 		input, want string
 	}{
-		{"/Users/jony", "/Users/jony"},
+		{"/Users/alice", "/Users/alice"},
 		{"/home/user.name", `/home/user\.name`},
 		{`/home/user\dir`, `/home/user\\dir`},
 		{"/home/user|root", `/home/user\|root`},

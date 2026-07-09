@@ -90,7 +90,7 @@ func TestCreateContainerNoReadOnlyUnchanged(t *testing.T) {
 		Worktree:      "main",
 		ComposePrefix: "claudebox-abc123",
 		NetworkName:   "claudebox-net",
-		HostHome:      "/Users/jony",
+		HostHome:      "/Users/alice",
 		Config:        config.Defaults(),
 	}
 
@@ -304,9 +304,9 @@ func TestInspectMountsParsing(t *testing.T) {
 	// Real-shape `docker inspect -f {{json .Mounts}}` output for a box that
 	// bind-mounts the project 1:1 plus the host ~/.claude and ~/.agents.
 	mountsJSON := `[
-		{"Type":"bind","Source":"/Users/jony/code/kentra/harness","Destination":"/Users/jony/code/kentra/harness","Mode":"","RW":true},
-		{"Type":"bind","Source":"/Users/jony/.claude","Destination":"/Users/jony/.claude","Mode":"","RW":true},
-		{"Type":"bind","Source":"/Users/jony/.agents","Destination":"/Users/jony/.agents","Mode":"","RW":true}
+		{"Type":"bind","Source":"/Users/alice/code/parent","Destination":"/Users/alice/code/parent","Mode":"","RW":true},
+		{"Type":"bind","Source":"/Users/alice/.claude","Destination":"/Users/alice/.claude","Mode":"","RW":true},
+		{"Type":"bind","Source":"/Users/alice/.agents","Destination":"/Users/alice/.agents","Mode":"","RW":true}
 	]`
 	mock := &MockCommander{
 		Results: []MockResult{{Stdout: mountsJSON, ExitCode: 0}},
@@ -319,7 +319,7 @@ func TestInspectMountsParsing(t *testing.T) {
 	if len(mounts) != 3 {
 		t.Fatalf("expected 3 mounts, got %d", len(mounts))
 	}
-	if mounts[1].Source != "/Users/jony/.claude" || mounts[1].Destination != "/Users/jony/.claude" {
+	if mounts[1].Source != "/Users/alice/.claude" || mounts[1].Destination != "/Users/alice/.claude" {
 		t.Fatalf("unexpected .claude mount: %+v", mounts[1])
 	}
 	// Verify the docker inspect invocation shape (proxy allows GET inspect).
@@ -587,8 +587,8 @@ func TestCreateContainerClaudeDirBindMount(t *testing.T) {
 		Worktree:       "main",
 		ComposePrefix:  "claudebox-abc123",
 		NetworkName:    "claudebox-net",
-		HostHome:       "/Users/jony",
-		ClaudeDirMount: "/Users/jony/.claude",
+		HostHome:       "/Users/alice",
+		ClaudeDirMount: "/Users/alice/.claude",
 		Config:         config.Defaults(),
 	}
 
@@ -597,7 +597,7 @@ func TestCreateContainerClaudeDirBindMount(t *testing.T) {
 	}
 
 	args := strings.Join(mock.Calls[0].Args, " ")
-	if !strings.Contains(args, "-v /Users/jony/.claude:/Users/jony/.claude") {
+	if !strings.Contains(args, "-v /Users/alice/.claude:/Users/alice/.claude") {
 		t.Errorf("missing claude dir bind mount in: %s", args)
 	}
 	// Should have 2 -v mounts: project + claude dir
@@ -622,9 +622,9 @@ func TestCreateContainerAgentsDirBindMount(t *testing.T) {
 		Worktree:       "main",
 		ComposePrefix:  "claudebox-abc123",
 		NetworkName:    "claudebox-net",
-		HostHome:       "/Users/jony",
-		ClaudeDirMount: "/Users/jony/.claude",
-		AgentsDirMount: "/Users/jony/.agents",
+		HostHome:       "/Users/alice",
+		ClaudeDirMount: "/Users/alice/.claude",
+		AgentsDirMount: "/Users/alice/.agents",
 		Config:         config.Defaults(),
 	}
 
@@ -633,7 +633,7 @@ func TestCreateContainerAgentsDirBindMount(t *testing.T) {
 	}
 
 	args := strings.Join(mock.Calls[0].Args, " ")
-	if !strings.Contains(args, "-v /Users/jony/.agents:/Users/jony/.agents") {
+	if !strings.Contains(args, "-v /Users/alice/.agents:/Users/alice/.agents") {
 		t.Errorf("missing agents dir bind mount in: %s", args)
 	}
 	// Should have 3 -v mounts: project + claude dir + agents dir

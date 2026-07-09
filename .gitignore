@@ -1,5 +1,6 @@
 # Binary
 /cb
+/claudebox
 
 # Go
 *.exe
@@ -42,3 +43,4 @@ tasks/
 
 # Claude sessions
 .claude/sessions/
+.claude/settings.local.json

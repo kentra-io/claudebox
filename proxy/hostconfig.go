@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"flag"
 	"fmt"
@@ -25,6 +26,63 @@ func init() {
 	flag.BoolVar(&blockUnsafe, "blockunsafe", defaultVal, "block containers with unsafe HostConfig fields")
 }
 
+// strSlice mirrors the Docker daemon's strslice.StrSlice: certain HostConfig
+// fields (notably CapAdd/CapDrop) are modeled by the daemon as a type whose
+// UnmarshalJSON accepts EITHER a JSON array of strings OR a single bare string.
+// The proxy MUST decode these fields exactly as the daemon does. If it modeled
+// CapAdd as a plain []string, a request like {"CapAdd":"SYS_ADMIN"} would fail
+// the proxy's struct unmarshal (type error) while the daemon happily accepts it
+// as ["SYS_ADMIN"] — a type-confusion bypass of the capability block.
+type strSlice []string
+
+func (s *strSlice) UnmarshalJSON(data []byte) error {
+	data = bytes.TrimSpace(data)
+	if len(data) == 0 || string(data) == "null" {
+		*s = nil
+		return nil
+	}
+	if data[0] == '[' {
+		var arr []string
+		if err := json.Unmarshal(data, &arr); err != nil {
+			return err
+		}
+		*s = arr
+		return nil
+	}
+	var str string
+	if err := json.Unmarshal(data, &str); err != nil {
+		return err
+	}
+	*s = []string{str}
+	return nil
+}
+
+// classifyContainerRequest reports whether the request path targets the Docker
+// container "create" or "update" endpoint, treating the /vX.Y/ API-version
+// prefix as OPTIONAL. The daemon serves unversioned paths (e.g.
+// "/containers/create") and the proxy's allowlist regex permits them, so every
+// security check must recognize them too. Anchoring on a fixed, version-prefixed
+// path index (which requires len(parts) >= 4) silently skips the checks for an
+// unversioned request — a full bypass. Locating the "containers" segment makes
+// the classification independent of whether the prefix is present.
+func classifyContainerRequest(path string) (isCreate, isUpdate bool) {
+	parts := strings.Split(strings.Trim(path, "/"), "/")
+	for i, p := range parts {
+		if p != "containers" {
+			continue
+		}
+		rest := parts[i+1:]
+		switch {
+		case len(rest) == 1 && rest[0] == "create":
+			return true, false
+		case len(rest) == 2 && rest[1] == "update":
+			return false, true
+		}
+		return false, false
+	}
+	return false, false
+}
+
 // unsafeCreateRequest is a minimal subset for checking dangerous HostConfig fields.
 type unsafeCreateRequest struct {
 	HostConfig *unsafeHostConfig `json:"HostConfig,omitempty"`
@@ -32,7 +90,7 @@ type unsafeCreateRequest struct {
 
 type unsafeHostConfig struct {
 	Privileged        bool     `json:"Privileged,omitempty"`
-	CapAdd            []string `json:"CapAdd,omitempty"`
+	CapAdd            strSlice `json:"CapAdd,omitempty"`
 	PidMode           string   `json:"PidMode,omitempty"`
 	NetworkMode       string   `json:"NetworkMode,omitempty"`
 	IpcMode           string   `json:"IpcMode,omitempty"`
@@ -62,17 +120,60 @@ func checkUnsafeRestrictions(block bool, allowNested bool, r *http.Request) erro
 		return nil
 	}
 
-	pathParts := strings.Split(r.URL.Path, "/")
-	switch {
-	case len(pathParts) >= 4 && pathParts[2] == "containers" && pathParts[3] == "create":
-		// Container creation: /vX.xx/containers/create
+	// Match container create/update with the API-version prefix optional, so an
+	// unversioned "/containers/create" cannot slip past the unsafe-field block.
+	isCreate, isUpdate := classifyContainerRequest(r.URL.Path)
+	if isCreate || isUpdate {
 		return checkUnsafe(allowNested, r)
-	case len(pathParts) >= 5 && pathParts[2] == "containers" && pathParts[4] == "update":
-		// Container update: /vX.xx/containers/{id}/update
-		return checkUnsafe(allowNested, r)
-	default:
-		return nil
 	}
+	// Exec create: POST /containers/{id}/exec carries a top-level Privileged
+	// flag. `docker exec --privileged` on a --cap-drop=ALL box escalates the
+	// exec process to the FULL capability set (verified: CapEff 0x2000 →
+	// 0x1ffffffffff), defeating the container hardening — so it must be blocked
+	// too. This is never legitimate hardening, so it is blocked regardless of
+	// -allownestedbox.
+	if isExecCreatePath(r.URL.Path) {
+		return checkExecUnsafe(r)
+	}
+	return nil
+}
+
+// execCreateRequest is the minimal subset of a POST /containers/{id}/exec body
+// needed to reject a privileged exec. Unlike container create, the exec body
+// places Privileged at the TOP LEVEL (not under HostConfig).
+type execCreateRequest struct {
+	Privileged bool `json:"Privileged,omitempty"`
+}
+
+// isExecCreatePath reports whether the path is a container exec-create endpoint
+// (POST /containers/{id}/exec), with the API-version prefix optional.
+func isExecCreatePath(path string) bool {
+	parts := strings.Split(strings.Trim(path, "/"), "/")
+	for i, p := range parts {
+		if p != "containers" {
+			continue
+		}
+		rest := parts[i+1:]
+		return len(rest) == 2 && rest[1] == "exec"
+	}
+	return false
+}
+
+// checkExecUnsafe blocks a privileged exec. Fails CLOSED on an unparseable body.
+func checkExecUnsafe(r *http.Request) error {
+	body, err := readAndRestoreBody(r)
+	if err != nil {
+		return err
+	}
+	var req execCreateRequest
+	if err := json.Unmarshal(body, &req); err != nil {
+		slog.Warn("blocking unparseable exec create body for unsafe check", "error", err)
+		return fmt.Errorf("unparseable exec request body")
+	}
+	if req.Privileged {
+		return fmt.Errorf("privileged exec is not allowed")
+	}
+	return nil
 }
 
 func checkUnsafe(allowNested bool, r *http.Request) error {
@@ -83,8 +184,11 @@ func checkUnsafe(allowNested bool, r *http.Request) error {
 
 	var req unsafeCreateRequest
 	if err := json.Unmarshal(body, &req); err != nil {
-		slog.Debug("failed to parse container request for unsafe check", "error", err)
-		return nil // Don't block if we can't parse.
+		// Fail CLOSED: a create/update body the proxy cannot parse but the
+		// daemon might still accept is exactly how an unsafe HostConfig gets
+		// smuggled through. Reject rather than forward unchecked.
+		slog.Warn("blocking unparseable container create/update body for unsafe check", "error", err)
+		return fmt.Errorf("unparseable container request body")
 	}
 
 	hc := req.HostConfig
