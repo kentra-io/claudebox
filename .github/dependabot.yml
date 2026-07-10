@@ -1,0 +1,23 @@
+version: 2
+updates:
+  # GitHub Actions — keep the SHA-pinned actions in .github/workflows current.
+  - package-ecosystem: github-actions
+    directory: "/"
+    schedule:
+      interval: weekly
+
+  # Go modules — root CLI (proxy/ and test/e2e/ carry no external requires).
+  - package-ecosystem: gomod
+    directory: "/"
+    schedule:
+      interval: weekly
+
+  # Base images — the digest-pinned FROM lines in the two Dockerfiles.
+  - package-ecosystem: docker
+    directory: "/container"
+    schedule:
+      interval: weekly
+  - package-ecosystem: docker
+    directory: "/proxy"
+    schedule:
+      interval: weekly

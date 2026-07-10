@@ -44,3 +44,10 @@ tasks/
 # Claude sessions
 .claude/sessions/
 .claude/settings.local.json
+
+# Secrets — never commit credential material
+.credentials.json
+.env
+.env.*
+*.pem
+*.p12
