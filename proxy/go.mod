@@ -3,4 +3,4 @@
 // Docker build context — they are NOT compiled as part of claudebox.
 module claudebox-proxy-patches
 
-go 1.26.0
+go 1.26.5
