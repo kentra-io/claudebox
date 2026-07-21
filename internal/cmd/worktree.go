@@ -88,7 +88,7 @@ func worktreeCreate(cmd docker.Commander, branch string) int {
 		cfg = config.Defaults()
 	}
 
-	return RunCommand(cmd, cfg)
+	return RunCommand(cmd, cfg, RunOpts{})
 }
 
 func worktreeLs(cmd docker.Commander) int {

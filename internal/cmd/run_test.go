@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"bytes"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -67,7 +68,7 @@ func newRunCommandMock() *docker.MockCommander {
 func TestRunCommandInvokesClaude(t *testing.T) {
 	mock := newRunCommandMock()
 
-	exitCode := RunCommand(mock, config.Defaults(), testGetenv())
+	exitCode := RunCommand(mock, config.Defaults(), RunOpts{}, testGetenv())
 	if exitCode != 0 {
 		t.Fatalf("expected exit 0, got %d", exitCode)
 	}
@@ -88,7 +89,7 @@ func TestRunCommandInvokesClaude(t *testing.T) {
 func TestRunCommandForwardsTermEnv(t *testing.T) {
 	mock := newRunCommandMock()
 
-	exitCode := RunCommand(mock, config.Defaults(), testGetenv())
+	exitCode := RunCommand(mock, config.Defaults(), RunOpts{}, testGetenv())
 	if exitCode != 0 {
 		t.Fatalf("expected exit 0, got %d", exitCode)
 	}
@@ -106,7 +107,7 @@ func TestRunCommandForwardsTermEnv(t *testing.T) {
 func TestRunCommandNewContainer(t *testing.T) {
 	mock := newRunCommandMock()
 
-	exitCode := RunCommand(mock, config.Defaults(), testGetenv())
+	exitCode := RunCommand(mock, config.Defaults(), RunOpts{}, testGetenv())
 	if exitCode != 0 {
 		t.Fatalf("expected exit 0, got %d", exitCode)
 	}
@@ -141,7 +142,7 @@ func TestRunCommandWiresReadOnlyPaths(t *testing.T) {
 	cfg := config.Defaults()
 	cfg.Provisioning.ReadOnlyPaths = []string{"spec.md", "/abs/tasks.md"}
 
-	exitCode := RunCommand(mock, cfg, testGetenv())
+	exitCode := RunCommand(mock, cfg, RunOpts{}, testGetenv())
 	if exitCode != 0 {
 		t.Fatalf("expected exit 0, got %d", exitCode)
 	}
@@ -217,7 +218,7 @@ func TestRunCommandClaudeDirSource(t *testing.T) {
 	cfg := config.Defaults()
 	cfg.Provisioning.ClaudeDirSource = source
 
-	exitCode := RunCommand(mock, cfg, testGetenv())
+	exitCode := RunCommand(mock, cfg, RunOpts{}, testGetenv())
 	if exitCode != 0 {
 		t.Fatalf("expected exit 0, got %d", exitCode)
 	}
@@ -340,7 +341,7 @@ func TestRunCommandReusesRunningContainer(t *testing.T) {
 	}
 
 	cfg := config.Defaults()
-	exitCode := RunCommand(mock, cfg, testGetenv())
+	exitCode := RunCommand(mock, cfg, RunOpts{}, testGetenv())
 	if exitCode != 0 {
 		t.Fatalf("expected exit 0, got %d", exitCode)
 	}
@@ -390,7 +391,7 @@ func TestRunCommandRestartsStoppedContainer(t *testing.T) {
 		},
 	}
 
-	exitCode := RunCommand(mock, config.Defaults(), testGetenv())
+	exitCode := RunCommand(mock, config.Defaults(), RunOpts{}, testGetenv())
 	if exitCode != 0 {
 		t.Fatalf("expected exit 0, got %d", exitCode)
 	}
@@ -466,7 +467,7 @@ func TestRunCommandUsesProjectImage(t *testing.T) {
 	}
 
 	cfg := config.Defaults()
-	exitCode := RunCommand(mock, cfg, testGetenv())
+	exitCode := RunCommand(mock, cfg, RunOpts{}, testGetenv())
 	if exitCode != 0 {
 		t.Fatalf("expected exit 0, got %d", exitCode)
 	}
@@ -531,7 +532,7 @@ func TestRunCommandBindMountSkipsHookInjection(t *testing.T) {
 
 	cfg := config.Defaults() // default is bind-mount
 
-	exitCode := RunCommand(mock, cfg, testGetenv())
+	exitCode := RunCommand(mock, cfg, RunOpts{}, testGetenv())
 	if exitCode != 0 {
 		t.Fatalf("expected exit 0, got %d", exitCode)
 	}
@@ -564,7 +565,7 @@ func TestRunCommandImageFail(t *testing.T) {
 		},
 	}
 
-	exitCode := RunCommand(mock, config.Defaults(), testGetenv())
+	exitCode := RunCommand(mock, config.Defaults(), RunOpts{}, testGetenv())
 	if exitCode != 1 {
 		t.Fatalf("expected exit 1 for image failure, got %d", exitCode)
 	}
@@ -583,7 +584,7 @@ func TestRunCommandNetworkFail(t *testing.T) {
 		},
 	}
 
-	exitCode := RunCommand(mock, config.Defaults(), testGetenv())
+	exitCode := RunCommand(mock, config.Defaults(), RunOpts{}, testGetenv())
 	if exitCode != 1 {
 		t.Fatalf("expected exit 1 for network failure, got %d", exitCode)
 	}
@@ -605,7 +606,7 @@ func TestRunCommandProxyFail(t *testing.T) {
 		},
 	}
 
-	exitCode := RunCommand(mock, config.Defaults(), testGetenv())
+	exitCode := RunCommand(mock, config.Defaults(), RunOpts{}, testGetenv())
 	if exitCode != 1 {
 		t.Fatalf("expected exit 1 for proxy failure, got %d", exitCode)
 	}
@@ -633,7 +634,7 @@ func TestRunCommandCreateFail(t *testing.T) {
 		},
 	}
 
-	exitCode := RunCommand(mock, config.Defaults(), testGetenv())
+	exitCode := RunCommand(mock, config.Defaults(), RunOpts{}, testGetenv())
 	if exitCode != 1 {
 		t.Fatalf("expected exit 1 for create failure, got %d", exitCode)
 	}
@@ -759,5 +760,140 @@ func TestBuildContextBundleNonLegacy(t *testing.T) {
 	}
 	if !strings.Contains(mock.Calls[3].Input, "mcpServers") {
 		t.Fatalf("call 3 input should contain mcpServers: %s", mock.Calls[3].Input)
+	}
+}
+
+// hasInteractiveClaude reports whether any recorded call is the interactive
+// `docker exec -it ... claude --dangerously-skip-permissions` session — the
+// step --detach must skip.
+func hasInteractiveClaude(mock *docker.MockCommander) bool {
+	for _, call := range mock.Calls {
+		if strings.Contains(strings.Join(call.Args, " "), "claude --dangerously-skip-permissions") {
+			return true
+		}
+	}
+	return false
+}
+
+// expectedContainerName mirrors RunCommand's name derivation for the cwd.
+func expectedContainerName() string {
+	cwd, _ := os.Getwd()
+	return naming.ContainerName(cwd, naming.DetectWorktree())
+}
+
+// TestRunCommandDetachNewContainer: --detach ensures/creates/provisions the box
+// but skips the interactive session — exit 0, container name on stdout, no
+// `docker exec -it ... claude` call.
+func TestRunCommandDetachNewContainer(t *testing.T) {
+	mock := newRunCommandMock()
+	var out bytes.Buffer
+
+	exitCode := RunCommand(mock, config.Defaults(), RunOpts{Detach: true, Out: &out}, testGetenv())
+	if exitCode != 0 {
+		t.Fatalf("expected exit 0, got %d", exitCode)
+	}
+	if hasInteractiveClaude(mock) {
+		t.Fatal("--detach must not attach an interactive claude session")
+	}
+	// The box is still created and provisioned.
+	hasCreate := false
+	for _, call := range mock.Calls {
+		if strings.Contains(strings.Join(call.Args, " "), "create --name") {
+			hasCreate = true
+		}
+	}
+	if !hasCreate {
+		t.Fatal("expected docker create call (box must be ensured)")
+	}
+	if got := strings.TrimSpace(out.String()); got != expectedContainerName() {
+		t.Fatalf("expected container name %q on stdout, got %q", expectedContainerName(), got)
+	}
+}
+
+// TestRunCommandDetachProvisionFail: a real provisioning failure under --detach
+// must surface as exit 1 (not masked by the detach success path) and print no
+// container name.
+func TestRunCommandDetachProvisionFail(t *testing.T) {
+	mock := newRunCommandMock()
+	// Make the required CredentialsProvisioner fail: keychain returns a blob
+	// without claudeAiOauth.accessToken → validateOAuthCredentials rejects it.
+	for i := range mock.Matchers {
+		if mock.Matchers[i].Name == "security" {
+			mock.Matchers[i].Result = docker.MockResult{Stdout: `{"invalid":true}`, ExitCode: 0}
+		}
+	}
+	var out bytes.Buffer
+
+	exitCode := RunCommand(mock, config.Defaults(), RunOpts{Detach: true, Out: &out}, testGetenv())
+	if exitCode != 1 {
+		t.Fatalf("expected exit 1 on provisioning failure, got %d", exitCode)
+	}
+	if strings.TrimSpace(out.String()) != "" {
+		t.Fatalf("must not print container name on failure, got %q", out.String())
+	}
+}
+
+// TestRunCommandDetachAuthFailNoInteractiveLogin: under --detach, a failing auth
+// check must fail fast (exit 1) and NEVER launch the interactive
+// `claude auth login` (there is no terminal).
+func TestRunCommandDetachAuthFailNoInteractiveLogin(t *testing.T) {
+	mock := &docker.MockCommander{
+		Matchers: []docker.MockMatcher{
+			{Name: "docker", ArgPat: "image inspect", Result: docker.MockResult{ExitCode: 0}},
+			{Name: "docker", ArgPat: "network inspect", Result: docker.MockResult{ExitCode: 0}},
+			{Name: "docker", ArgPat: "claudebox-socket-proxy", Result: docker.MockResult{Stdout: "true\n", ExitCode: 0}},
+			// CheckAuthStatus → NOT logged in
+			{Name: "claude", ArgPat: "auth status", Result: docker.MockResult{Stdout: `{"loggedIn":false}`, ExitCode: 0}},
+		},
+		Results: []docker.MockResult{
+			{Stdout: "false\n", ExitCode: 0}, // agent IsRunning → false
+		},
+	}
+
+	exitCode := RunCommand(mock, config.Defaults(), RunOpts{Detach: true}, testGetenv())
+	if exitCode != 1 {
+		t.Fatalf("expected exit 1 on auth failure, got %d", exitCode)
+	}
+	for _, call := range mock.Calls {
+		if call.Name == "claude" && len(call.Args) >= 2 && call.Args[0] == "auth" && call.Args[1] == "login" {
+			t.Fatal("--detach must not launch interactive `claude auth login`")
+		}
+	}
+	if hasInteractiveClaude(mock) {
+		t.Fatal("--detach must not attach an interactive claude session")
+	}
+}
+
+// TestRunCommandDetachAlreadyRunning: --detach against an already-running box is
+// idempotent — no create/provision, name printed, exit 0.
+func TestRunCommandDetachAlreadyRunning(t *testing.T) {
+	mock := &docker.MockCommander{
+		Matchers: []docker.MockMatcher{
+			{Name: "docker", ArgPat: "image inspect", Result: docker.MockResult{ExitCode: 0}},
+			{Name: "docker", ArgPat: "network inspect", Result: docker.MockResult{ExitCode: 0}},
+			// All IsRunning checks → true (agent running, proxy running)
+			{Name: "docker", ArgPat: "State.Running", Result: docker.MockResult{Stdout: "true\n", ExitCode: 0}},
+		},
+	}
+	var out bytes.Buffer
+
+	exitCode := RunCommand(mock, config.Defaults(), RunOpts{Detach: true, Out: &out}, testGetenv())
+	if exitCode != 0 {
+		t.Fatalf("expected exit 0, got %d", exitCode)
+	}
+	if hasInteractiveClaude(mock) {
+		t.Fatal("--detach must not attach an interactive claude session")
+	}
+	for _, call := range mock.Calls {
+		args := strings.Join(call.Args, " ")
+		if strings.Contains(args, "create --name") {
+			t.Fatal("should not create container when already running")
+		}
+		if call.Name == "security" {
+			t.Fatal("should not provision credentials when already running")
+		}
+	}
+	if got := strings.TrimSpace(out.String()); got != expectedContainerName() {
+		t.Fatalf("expected container name %q on stdout, got %q", expectedContainerName(), got)
 	}
 }

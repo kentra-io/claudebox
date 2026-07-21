@@ -15,6 +15,8 @@ const helpText = `claudebox — run Claude Code in sandboxed Docker containers
 
 Usage:
   cb run              Create container (if needed) and start a Claude session
+  cb run --detach     Ensure the container exists/provisioned, print its name, and exit
+                      (no interactive session; for non-interactive callers)
   cb shell            Open interactive bash in the container
   cb attach           Resume a Claude session (claude --resume)
   cb exec <box> <cmd> [args...]  Run a command in a running box non-interactively
@@ -51,7 +53,7 @@ func main() {
 
 func run(args []string) int {
 	if len(args) == 0 {
-		return runDefault()
+		return runDefault(false)
 	}
 
 	switch args[0] {
@@ -64,7 +66,12 @@ func run(args []string) int {
 		return 0
 
 	case "run":
-		return runDefault()
+		detach, err := parseRunFlags(args[1:])
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "%v\nUsage: cb run [--detach|-d]\n", err)
+			return 1
+		}
+		return runDefault(detach)
 
 	case "shell":
 		return cmd.ShellCommand(realCmd())
@@ -149,14 +156,29 @@ func run(args []string) int {
 	}
 }
 
-func runDefault() int {
+func runDefault(detach bool) int {
 	c := realCmd()
 	cfg, err := config.Load("")
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "failed to load config: %v\n", err)
 		return 1
 	}
-	return cmd.RunCommand(c, cfg)
+	return cmd.RunCommand(c, cfg, cmd.RunOpts{Detach: detach})
+}
+
+// parseRunFlags parses trailing args to `cb run`. Only --detach/-d is
+// recognized; any other token is an error. Bare `cb`/`cb run` → detach=false.
+func parseRunFlags(args []string) (bool, error) {
+	detach := false
+	for _, a := range args {
+		switch a {
+		case "--detach", "-d":
+			detach = true
+		default:
+			return false, fmt.Errorf("unknown flag for run: %s", a)
+		}
+	}
+	return detach, nil
 }
 
 func realCmd() docker.Commander {

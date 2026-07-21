@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -13,9 +14,26 @@ import (
 
 const networkName = "claudebox-net"
 
+// RunOpts carries optional flags for RunCommand.
+type RunOpts struct {
+	// Detach ensures the box exists and is provisioned, then prints its name
+	// and returns 0 WITHOUT attaching an interactive Claude session. Used by
+	// non-interactive callers (e.g. the orchestration launcher) that need a
+	// meaningful exit code rather than the cosmetic "cannot attach stdin to a
+	// TTY" failure of the interactive path under a non-terminal stdin.
+	Detach bool
+	// Out is where the detached container name is printed; defaults to os.Stdout.
+	Out io.Writer
+}
+
 // RunCommand orchestrates container creation and starts a Claude session.
 // An optional getenv function can be passed for testing; defaults to os.Getenv.
-func RunCommand(cmd docker.Commander, cfg config.Config, getenv ...func(string) string) int {
+func RunCommand(cmd docker.Commander, cfg config.Config, opts RunOpts, getenv ...func(string) string) int {
+	out := io.Writer(os.Stdout)
+	if opts.Out != nil {
+		out = opts.Out
+	}
+
 	// Auto-select project image if .claudebox/Dockerfile exists and image wasn't overridden.
 	if cfg.Image == config.Defaults().Image {
 		if projectRoot, found := config.FindClaudeboxDir(""); found {
@@ -73,6 +91,12 @@ func RunCommand(cmd docker.Commander, cfg config.Config, getenv ...func(string) 
 	// 2. Validate auth before provisioning credentials into the container.
 	if !agentRunning {
 		if !docker.CheckAuthStatus(cmd) {
+			// Detached callers have no terminal — never launch the interactive
+			// login. Fail fast with a clear, actionable message instead.
+			if opts.Detach {
+				fmt.Fprintln(os.Stderr, "credentials expired or missing; run 'cb login' or 'claude auth login' interactively, then retry")
+				return 1
+			}
 			fmt.Println("Credentials expired or missing. Launching claude auth login...")
 			fmt.Println("Note: code entry is not supported here. If the browser doesn't open, run 'claude auth login' directly in your terminal.")
 			exitCode := cmd.RunInteractive("claude", "auth", "login")
@@ -166,6 +190,13 @@ func RunCommand(cmd docker.Commander, cfg config.Config, getenv ...func(string) 
 				}
 			}
 		}
+	}
+
+	// Detached: the box is up and provisioned. Print its name and return 0
+	// without attaching an interactive session.
+	if opts.Detach {
+		fmt.Fprintln(out, name)
+		return 0
 	}
 
 	// 3. Start claude session

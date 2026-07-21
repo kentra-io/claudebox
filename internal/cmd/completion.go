@@ -36,6 +36,11 @@ _cb() {
     esac
 
     case "${words[1]}" in
+    run)
+        if [[ "$cur" == -* ]]; then
+            COMPREPLY=($(compgen -W "--detach -d" -- "$cur"))
+        fi
+        ;;
     worktree|wt)
         if [[ "$cword" -eq 2 ]]; then
             COMPREPLY=($(compgen -W "$wt_commands" -- "$cur"))
@@ -117,6 +122,11 @@ _cb() {
         ;;
     args)
         case $words[2] in
+        run)
+            _values 'flag' \
+                '--detach[Ensure box and exit without attaching a session]' \
+                '-d[Ensure box and exit without attaching a session]'
+            ;;
         worktree|wt)
             if [[ $#words -eq 3 ]]; then
                 _values 'subcommand' \
@@ -195,6 +205,9 @@ complete -c cb -f -n "not __fish_seen_subcommand_from $cb_commands" -a init    -
 complete -c cb -f -n "not __fish_seen_subcommand_from $cb_commands" -a worktree -d 'Manage git worktrees'
 complete -c cb -f -n "not __fish_seen_subcommand_from $cb_commands" -a wt      -d 'Manage git worktrees'
 complete -c cb -f -n "not __fish_seen_subcommand_from $cb_commands" -a completion -d 'Print shell completion script'
+
+# run flags
+complete -c cb -f -n "__fish_seen_subcommand_from run" -l detach -s d -d 'Ensure box and exit without attaching a session'
 
 # worktree subcommands
 set -l wt_cmds create ls list merge rm remove prune
