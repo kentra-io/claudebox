@@ -87,6 +87,13 @@ type ProvisioningConfig struct {
 	// orchestration.md §5.3/§8). Empty-by-default: no paths are made
 	// read-only unless declared.
 	ReadOnlyPaths []string `yaml:"readonly_paths"`
+
+	// EnvAuth: in claude_dir_source mode, inject NO .credentials.json — the
+	// box authenticates via a CLAUDE_CODE_OAUTH_TOKEN env var supplied per
+	// `docker exec` by the caller (the orchestration daemon's long-lived
+	// token). Harness issue #3: a copied session file forks a rotating
+	// refresh token and dies in the refresh race.
+	EnvAuth *bool `yaml:"env_auth"`
 }
 
 // HasClaudeDirSource reports whether a caller-materialized .claude source is
@@ -99,6 +106,9 @@ func (p ProvisioningConfig) HasClaudeDirSource() bool {
 func (p ProvisioningConfig) IsBindMount() bool {
 	return p.BindClaudeDir != nil && *p.BindClaudeDir
 }
+
+// IsEnvAuth reports whether credentials injection is replaced by per-exec env auth.
+func (p ProvisioningConfig) IsEnvAuth() bool { return p.EnvAuth != nil && *p.EnvAuth }
 
 // IsLegacy returns true when LegacyClaudeDir is unset or explicitly true,
 // and BindClaudeDir is not enabled.
@@ -279,6 +289,9 @@ func LoadFrom(r io.Reader, getenv ...func(string) string) (Config, error) {
 	}
 	if overlay.Provisioning.ReadOnlyPaths != nil {
 		cfg.Provisioning.ReadOnlyPaths = overlay.Provisioning.ReadOnlyPaths
+	}
+	if overlay.Provisioning.EnvAuth != nil {
+		cfg.Provisioning.EnvAuth = overlay.Provisioning.EnvAuth
 	}
 	if overlay.Docker.Testcontainers != nil {
 		cfg.Docker.Testcontainers = overlay.Docker.Testcontainers

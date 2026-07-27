@@ -183,7 +183,10 @@ Two mechanisms for Mode-B (Conductor-driven) agents, both empty-by-default (a pl
   2. Binds/copies **nothing else** from the host — no host `~/.claude`, `~/.agents`, global `CLAUDE.md`, `commands/`, `agents/`, or daemon/session state leaks in. This is stronger than a per-subdir overlay (which it supersedes): the whole `.claude` is purpose-built.
   3. Injects **only** `.credentials.json` (OAuth) into the running container so `claude -p` authenticates — via `FileCredentialsProvisioner`/`ProvisionFileCredentials` (a `docker exec -i` write, so the token lands **only inside the container**, never in the worktree source). The source `.credentials.json` is located by `resolveCredentialsSource` (`internal/cmd/run.go`): **in-box** (detected via `CLAUDEBOX_CONTAINER_NAME`, where the macOS keychain is unavailable) it self-inspects the outer box's own `~/.claude` bind mount (`docker.InspectMounts`, the same self-inspection pattern the proxy's `lookupRequesterInfo` uses) and reads `<source>/.credentials.json`; **on the host** it falls back to `$HOME/.claude/.credentials.json`.
 
+     Unless `provisioning.env_auth: true` (see below), which skips step 3 entirely — no credentials file is resolved or injected.
+
   This takes precedence over the bind/legacy/element modes and fully owns the box's `~/.claude` (`buildContextBundle` checks `HasClaudeDirSource()` first; hook injection is skipped, like bind mode). See `ClaudeDirSourceProvisioner` + `FileCredentialsProvisioner` in `internal/docker/credentials.go`.
+- **`provisioning.env_auth`** (harness issue #3): only meaningful alongside `claude_dir_source`. When true, cb skips both resolving and injecting `.credentials.json` — the box carries no credentials file at all. The caller (the orchestration daemon, holding a long-lived non-rotating `claude setup-token`) authenticates the box per `docker exec -e CLAUDE_CODE_OAUTH_TOKEN=...` instead. This avoids the failure mode where a copied `.credentials.json` forks a rotating refresh-token session that dies in the refresh race against the live source session. Default false — unset, boxes keep injecting a credentials file as described above.
 - **Read-only rider** (`provisioning.readonly_paths`, orchestration.md §5.3/§8): a list of paths (relative to the project root, or absolute) bind-mounted `:ro` over the RW worktree mount in `CreateContainer` — e.g. a change's `spec.md`/`tasks.md`/declared test paths, so an Implementer agent cannot tamper with what it is graded against. Relative paths are resolved against `projectPath` in `internal/cmd/run.go` before being passed to `CreateContainer`.
 
 ### Container image (`container/` → `claudebox-agent:latest`)
@@ -213,7 +216,7 @@ resources: { cpus: 2, memory: 8g, tmpfs_size: 2g }
 network: { expose_host_ports: [] }
 env: {}
 claude: { model: opus, max_turns: 50, system_prompt: "", idle_notification: true }
-provisioning: { legacy_claude_dir: true, elements: [], claude_dir_source: "", readonly_paths: [] }
+provisioning: { legacy_claude_dir: true, elements: [], claude_dir_source: "", readonly_paths: [], env_auth: false }
 docker: { testcontainers: false }
 security: { allow_nested_box_creation: false }
 ```
@@ -221,6 +224,8 @@ security: { allow_nested_box_creation: false }
 `env` VALUES support host-environment interpolation at load time: `${VAR}` / `$VAR` is expanded from the host environment (`$$` yields a literal `$`; keys are never expanded). A reference to an unset variable is a hard error naming the env key and the missing variable, e.g. `env "GH_TOKEN": references unset variable "KENTRA_BOT_GH_TOKEN"`. A variable set to empty string counts as unset (the `func(string) string` lookup can't distinguish the two).
 
 `security.allow_nested_box_creation` defaults to false (strict — an in-box `cb run` cannot create sibling boxes). See "Nested box creation" above for the exact semantics and activation steps.
+
+`provisioning.env_auth` defaults to false and is only meaningful alongside `claude_dir_source`: when true, cb injects NO `.credentials.json` into the box at all — the caller (e.g. the orchestration daemon) authenticates it per `docker exec -e CLAUDE_CODE_OAUTH_TOKEN=...` with a long-lived token instead. This sidesteps harness issue #3, where a copied session file forks a rotating refresh token that dies in the refresh race against the live source session.
 
 ### Container labels
 
