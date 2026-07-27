@@ -465,6 +465,34 @@ func TestLoadFromProvisioningClaudeDirSourceNotSetDefaultsEmpty(t *testing.T) {
 	}
 }
 
+func TestLoadFromProvisioningEnvAuthTrue(t *testing.T) {
+	yaml := `
+provisioning:
+  claude_dir_source: /x
+  env_auth: true
+`
+	cfg, err := LoadFrom(strings.NewReader(yaml))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !cfg.Provisioning.IsEnvAuth() {
+		t.Fatal("env_auth: true not parsed")
+	}
+}
+
+func TestLoadFromProvisioningEnvAuthNotSetDefaultsFalse(t *testing.T) {
+	cfg, err := LoadFrom(strings.NewReader(""))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Provisioning.IsEnvAuth() {
+		t.Fatal("env_auth must default to false")
+	}
+	if Defaults().Provisioning.IsEnvAuth() {
+		t.Fatal("env_auth must default to false")
+	}
+}
+
 func TestLoadFromProvisioningNotSet(t *testing.T) {
 	cfg, err := LoadFrom(strings.NewReader(""))
 	if err != nil {

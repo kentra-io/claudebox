@@ -89,8 +89,15 @@ func RunCommand(cmd docker.Commander, cfg config.Config, opts RunOpts, getenv ..
 	}
 
 	// 2. Validate auth before provisioning credentials into the container.
+	// Skipped entirely for env_auth boxes: they authenticate per-exec via a
+	// caller-supplied CLAUDE_CODE_OAUTH_TOKEN (see buildContextBundle), so the
+	// CALLER's host session state (what CheckAuthStatus inspects) is
+	// irrelevant — and blocking here would defeat the whole point of the
+	// knob, since a dead rotating host session is exactly the incident
+	// condition env_auth exists to route around (harness issue #3).
+	envAuthBox := cfg.Provisioning.HasClaudeDirSource() && cfg.Provisioning.IsEnvAuth()
 	if !agentRunning {
-		if !docker.CheckAuthStatus(cmd) {
+		if !envAuthBox && !docker.CheckAuthStatus(cmd) {
 			// Detached callers have no terminal — never launch the interactive
 			// login. Fail fast with a clear, actionable message instead.
 			if opts.Detach {
@@ -169,9 +176,12 @@ func RunCommand(cmd docker.Commander, cfg config.Config, opts RunOpts, getenv ..
 
 		// Credentials source for the claude_dir_source mode: the host
 		// .credentials.json file to inject (located via self-inspect in-box,
-		// else the host home). Only resolved when that mode is active.
+		// else the host home). Only resolved when that mode is active and
+		// env_auth is NOT set — an env_auth box carries no credentials file
+		// at all (the caller authenticates it via CLAUDE_CODE_OAUTH_TOKEN on
+		// docker exec instead; harness issue #3).
 		var credSource string
-		if cfg.Provisioning.HasClaudeDirSource() {
+		if cfg.Provisioning.HasClaudeDirSource() && !cfg.Provisioning.IsEnvAuth() {
 			credSource = resolveCredentialsSource(cmd, envLookup)
 		}
 
@@ -219,7 +229,9 @@ func RunCommand(cmd docker.Commander, cfg config.Config, opts RunOpts, getenv ..
 // claude_dir_source mode: the caller-materialized .claude is COPIED into the
 // container (container-local, writable) and ONLY .credentials.json is injected
 // from credSource — no host ~/.claude scope. Takes precedence over the modes
-// below (it fully owns the box's ~/.claude).
+// below (it fully owns the box's ~/.claude). When env_auth is also set, the
+// credentials file is skipped entirely (box authenticates via
+// CLAUDE_CODE_OAUTH_TOKEN on docker exec instead).
 //
 // Bind-mount mode: ~/.claude is bind-mounted, so no copy is needed. Credentials
 // are still provisioned (writes .credentials.json via the mount, persisting on host).
@@ -235,8 +247,14 @@ func buildContextBundle(cmd docker.Commander, cfg config.Config, projectPath, cr
 		// Copy the materialized .claude, then inject credentials from a FILE
 		// (the keychain provisioner can't run in-box on Linux). Credentials
 		// land only inside the container, never in the worktree source dir.
+		// env_auth mode skips the credentials file entirely — the box
+		// authenticates via a CLAUDE_CODE_OAUTH_TOKEN env var supplied per
+		// `docker exec` by the caller (harness issue #3: a copied session
+		// file forks a rotating refresh token and dies in the refresh race).
 		b.Add(&docker.ClaudeDirSourceProvisioner{Cmd: cmd, SourceDir: cfg.Provisioning.ClaudeDirSource})
-		b.Add(&docker.FileCredentialsProvisioner{Cmd: cmd, CredPath: credSource})
+		if !cfg.Provisioning.IsEnvAuth() {
+			b.Add(&docker.FileCredentialsProvisioner{Cmd: cmd, CredPath: credSource})
+		}
 	} else if cfg.Provisioning.IsBindMount() {
 		home, _ := os.UserHomeDir()
 		hasAgents := false

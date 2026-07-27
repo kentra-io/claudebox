@@ -256,6 +256,113 @@ func TestRunCommandClaudeDirSource(t *testing.T) {
 	}
 }
 
+// TestRunEnvAuthSkipsCredentialsInjection proves the env_auth knob (harness
+// issue #3) is provably independent of the host's Claude session: with
+// claude_dir_source + env_auth: true, `claude auth status` reports
+// loggedIn:false (the exact dead-rotating-session condition the feature
+// exists to route around) and RunCommand must still succeed — no credentials
+// file is resolved or injected, no auth-status gate blocks box creation, and
+// the caller authenticates the box later via CLAUDE_CODE_OAUTH_TOKEN on
+// `docker exec` instead. The materialized .claude source is still copied in,
+// unchanged. Uses --detach (no terminal) so a real gate failure would surface
+// as a clean exit 1 rather than an interactive login attempt.
+func TestRunEnvAuthSkipsCredentialsInjection(t *testing.T) {
+	home := t.TempDir()
+	// Deliberately NOT creating home/.claude/.credentials.json: env_auth mode
+	// must never need it, and resolveCredentialsSource must never be called.
+	t.Setenv("HOME", home)
+
+	source := filepath.Join(t.TempDir(), ".agent-claude")
+	if err := os.MkdirAll(filepath.Join(source, "skills"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	mock := &docker.MockCommander{
+		Matchers: []docker.MockMatcher{
+			{Name: "docker", ArgPat: "image inspect", Result: docker.MockResult{ExitCode: 0}},
+			{Name: "docker", ArgPat: "network inspect", Result: docker.MockResult{ExitCode: 0}},
+			{Name: "docker", ArgPat: "claudebox-socket-proxy", Result: docker.MockResult{Stdout: "true\n", ExitCode: 0}},
+			// The host's rotating session is DEAD — this is the incident condition
+			// env_auth exists to route around. The gate must not block on it.
+			{Name: "claude", ArgPat: "auth status", Result: docker.MockResult{Stdout: `{"loggedIn":false}`, ExitCode: 0}},
+			{Name: "git", ArgPat: "config --global", Result: docker.MockResult{ExitCode: 1}},
+			{Name: "docker", ArgPat: "State.Running", Result: docker.MockResult{Stdout: "false\n", ExitCode: 0}},
+			{Name: "sh", Result: docker.MockResult{ExitCode: 0}}, // copy claude_dir_source
+		},
+		Results: []docker.MockResult{
+			{ExitCode: 0}, // docker create
+			{ExitCode: 0}, // docker start
+			// --detach: no interactive claude session at the end.
+		},
+	}
+
+	cfg := config.Defaults()
+	cfg.Provisioning.ClaudeDirSource = source
+	envAuth := true
+	cfg.Provisioning.EnvAuth = &envAuth
+
+	var out bytes.Buffer
+	exitCode := RunCommand(mock, cfg, RunOpts{Detach: true, Out: &out}, testGetenv())
+	if exitCode != 0 {
+		t.Fatalf("expected exit 0 (env_auth box must not be blocked by a dead host session), got %d; stderr path not captured here, see mock.Calls", exitCode)
+	}
+	if strings.TrimSpace(out.String()) == "" {
+		t.Fatal("expected the detached container name to be printed on success")
+	}
+	for _, call := range mock.Calls {
+		if call.Name == "claude" && len(call.Args) >= 2 && call.Args[0] == "auth" && call.Args[1] == "login" {
+			t.Fatal("env_auth box must never attempt claude auth login — host session state is irrelevant")
+		}
+	}
+
+	var sawCopy bool
+	for _, call := range mock.Calls {
+		args := strings.Join(call.Args, " ")
+		if strings.Contains(args, ".credentials.json") {
+			t.Errorf("env_auth mode must not touch .credentials.json, got call: %s %s", call.Name, args)
+		}
+		if call.Name == "sh" && strings.Contains(args, source) {
+			sawCopy = true
+		}
+	}
+	if !sawCopy {
+		t.Error("expected the materialized claude_dir_source to still be copied (sh copy call)")
+	}
+}
+
+// TestRunCommandClaudeDirSourceWithoutEnvAuthStillGatesOnAuth is the regression
+// pin for the env_auth fix above: a plain claude_dir_source box (env_auth NOT
+// set) must still be blocked by the auth-status gate when the host session is
+// dead — the skip in RunCommand is conditioned on BOTH HasClaudeDirSource()
+// AND IsEnvAuth(), not on claude_dir_source alone.
+func TestRunCommandClaudeDirSourceWithoutEnvAuthStillGatesOnAuth(t *testing.T) {
+	source := filepath.Join(t.TempDir(), ".agent-claude")
+	if err := os.MkdirAll(filepath.Join(source, "skills"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	mock := &docker.MockCommander{
+		Matchers: []docker.MockMatcher{
+			{Name: "docker", ArgPat: "image inspect", Result: docker.MockResult{ExitCode: 0}},
+			{Name: "docker", ArgPat: "network inspect", Result: docker.MockResult{ExitCode: 0}},
+			{Name: "docker", ArgPat: "claudebox-socket-proxy", Result: docker.MockResult{Stdout: "true\n", ExitCode: 0}},
+			{Name: "claude", ArgPat: "auth status", Result: docker.MockResult{Stdout: `{"loggedIn":false}`, ExitCode: 0}},
+		},
+		Results: []docker.MockResult{
+			{Stdout: "false\n", ExitCode: 0}, // agent IsRunning → false
+		},
+	}
+
+	cfg := config.Defaults()
+	cfg.Provisioning.ClaudeDirSource = source
+	// env_auth deliberately left unset (false).
+
+	exitCode := RunCommand(mock, cfg, RunOpts{Detach: true}, testGetenv())
+	if exitCode != 1 {
+		t.Fatalf("expected exit 1 — claude_dir_source without env_auth must still gate on host auth status, got %d", exitCode)
+	}
+}
+
 // TestResolveCredentialsSource covers locating the host .credentials.json that
 // the claude_dir_source mode injects. In-box (CLAUDEBOX_CONTAINER_NAME set) it
 // self-inspects the box's OWN mounts to find the real host Source of its
